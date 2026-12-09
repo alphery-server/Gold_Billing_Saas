@@ -156,6 +156,7 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       }
 
       // 6. Execute authoritative pricing engine (pricing.ts)
+      const unitDiscount = Math.round(((itemInput.discountAmount ?? 0) + Number.EPSILON) * 100) / 100;
       const pricingInput: ProductPricingInput = {
         grossWeight: Number(product.grossWeight),
         stoneWeight: Number(product.stoneWeight),
@@ -166,7 +167,7 @@ export async function finalizeSale(input: FinalizeSaleInput) {
         makingChargeValue: itemInput.customMakingCharge ?? Number(product.makingChargeValue),
         stoneChargeFixed: Number(product.stoneChargeFixed),
         discountType: "AMOUNT",
-        discountValue: itemInput.discountAmount ?? 0,
+        discountValue: unitDiscount,
         cgstPercent: halfGstPct,
         sgstPercent: halfGstPct,
         igstPercent: 0,
@@ -200,10 +201,41 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       });
     }
 
-    // 8. Verify payments and adjustments match net total
-    const totalPaymentsReceived = payments.reduce((acc, p) => acc + (p.amount || 0), 0);
-    const totalSettled = totalPaymentsReceived + advanceAdjustedAmount + oldGoldAdjustedAmount;
-    const amountDue = Math.max(0, Math.round((totalNetAmount - totalSettled) * 100) / 100);
+    // 8. Verify and allocate payments & adjustments strictly up to net bill total
+    const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100;
+    totalGrossAmount = round2(totalGrossAmount);
+    totalDiscountAmount = round2(totalDiscountAmount);
+    totalTaxableAmount = round2(totalTaxableAmount);
+    totalCgstAmount = round2(totalCgstAmount);
+    totalSgstAmount = round2(totalSgstAmount);
+    totalTaxAmount = round2(totalTaxAmount);
+    totalNetAmount = round2(totalNetAmount);
+
+    const appliedAdvance = Math.min(totalNetAmount, Math.max(0, round2(advanceAdjustedAmount)));
+    const appliedOldGold = Math.min(
+      round2(totalNetAmount - appliedAdvance),
+      Math.max(0, round2(oldGoldAdjustedAmount))
+    );
+    let remainingPayable = Math.max(0, round2(totalNetAmount - appliedAdvance - appliedOldGold));
+
+    const appliedPayments: SalePaymentInput[] = [];
+    for (const pay of payments) {
+      const rawAmt = Math.max(0, round2(pay.amount || 0));
+      if (rawAmt <= 0 || remainingPayable <= 0) continue;
+      const alloc = Math.min(remainingPayable, rawAmt);
+      appliedPayments.push({
+        method: pay.method,
+        amount: alloc,
+        reference: pay.reference,
+      });
+      remainingPayable = Math.max(0, round2(remainingPayable - alloc));
+    }
+
+    const totalPaymentsApplied = round2(
+      appliedPayments.reduce((acc, p) => acc + p.amount, 0)
+    );
+    const totalSettled = round2(totalPaymentsApplied + appliedAdvance + appliedOldGold);
+    const amountDue = Math.max(0, round2(totalNetAmount - totalSettled));
 
     // 9. Create Sale record
     const sale = await tx.sale.create({
@@ -222,8 +254,8 @@ export async function finalizeSale(input: FinalizeSaleInput) {
         igstAmount: 0,
         totalTaxAmount: totalTaxAmount,
         netAmount: totalNetAmount,
-        advanceAdjusted: advanceAdjustedAmount,
-        oldGoldAdjusted: oldGoldAdjustedAmount,
+        advanceAdjusted: appliedAdvance,
+        oldGoldAdjusted: appliedOldGold,
         amountPaid: totalSettled,
         amountDue,
         status: SaleStatus.COMPLETED,
@@ -283,8 +315,8 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       );
     }
 
-    // 11. Record SalePayment records
-    for (const pay of payments) {
+    // 11. Record SalePayment records (bounded strictly to invoice payable)
+    for (const pay of appliedPayments) {
       if (pay.amount > 0) {
         await tx.salePayment.create({
           data: {
@@ -298,7 +330,7 @@ export async function finalizeSale(input: FinalizeSaleInput) {
     }
 
     // 12. Mark advance adjusted if applied
-    if (advanceId && advanceAdjustedAmount > 0) {
+    if (advanceId && appliedAdvance > 0) {
       await tx.advance.update({
         where: { id: advanceId },
         data: { isAdjusted: true },
@@ -306,7 +338,7 @@ export async function finalizeSale(input: FinalizeSaleInput) {
     }
 
     // 13. Link Old Gold Transaction if exchange credit applied
-    if (oldGoldTxnId && oldGoldAdjustedAmount > 0) {
+    if (oldGoldTxnId && appliedOldGold > 0) {
       await tx.oldGoldTransaction.update({
         where: { id: oldGoldTxnId },
         data: { saleId: sale.id, status: OldGoldStatus.SETTLED },
@@ -327,23 +359,27 @@ export async function finalizeSale(input: FinalizeSaleInput) {
     });
 
     const cashAcc = accounts.find((a) => a.code === "1010");
-    const bankAcc = accounts.find((a) => a.code === "1020" || a.code === "1025");
-    const arAcc = accounts.find((a) => a.code === "1030");
-    const bullionAcc = accounts.find((a) => a.code === "1050");
-    const advLiabilityAcc = accounts.find((a) => a.code === "2020");
+    const bankAcc = accounts.find((a) => a.code === "1020" || a.code === "1025") ?? cashAcc;
+    const arAcc = accounts.find((a) => a.code === "1030") ?? cashAcc;
+    const bullionAcc = accounts.find((a) => a.code === "1050") ?? cashAcc;
+    const advLiabilityAcc = accounts.find((a) => a.code === "2020") ?? cashAcc;
     const revenueAcc = accounts.find((a) => a.code === "4010");
     const gstAcc = accounts.find((a) => a.code === "2031");
 
     if (cashAcc && revenueAcc && totalNetAmount > 0) {
       const journalLines = [];
 
-      const cashReceived = payments
-        .filter((p) => p.method === PaymentMethod.CASH)
-        .reduce((sum, p) => sum + p.amount, 0);
+      const cashReceived = round2(
+        appliedPayments
+          .filter((p) => p.method === PaymentMethod.CASH)
+          .reduce((sum, p) => sum + p.amount, 0)
+      );
 
-      const digitalReceived = payments
-        .filter((p) => p.method !== PaymentMethod.CASH)
-        .reduce((sum, p) => sum + p.amount, 0);
+      const digitalReceived = round2(
+        appliedPayments
+          .filter((p) => p.method !== PaymentMethod.CASH)
+          .reduce((sum, p) => sum + p.amount, 0)
+      );
 
       if (cashReceived > 0) {
         journalLines.push({ accountId: cashAcc.id, debit: cashReceived, credit: 0 });
@@ -351,18 +387,21 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       if (digitalReceived > 0 && bankAcc) {
         journalLines.push({ accountId: bankAcc.id, debit: digitalReceived, credit: 0 });
       }
-      if (advanceAdjustedAmount > 0 && advLiabilityAcc) {
-        journalLines.push({ accountId: advLiabilityAcc.id, debit: advanceAdjustedAmount, credit: 0 });
+      if (appliedAdvance > 0 && advLiabilityAcc) {
+        journalLines.push({ accountId: advLiabilityAcc.id, debit: appliedAdvance, credit: 0 });
       }
-      if (oldGoldAdjustedAmount > 0 && bullionAcc) {
-        journalLines.push({ accountId: bullionAcc.id, debit: oldGoldAdjustedAmount, credit: 0 });
+      if (appliedOldGold > 0 && bullionAcc) {
+        journalLines.push({ accountId: bullionAcc.id, debit: appliedOldGold, credit: 0 });
       }
       if (amountDue > 0 && arAcc) {
         journalLines.push({ accountId: arAcc.id, debit: amountDue, credit: 0 });
       }
 
-      const taxPart = gstAcc ? totalTaxAmount : 0;
-      const salesPart = Math.round((totalNetAmount - taxPart) * 100) / 100;
+      const totalDebitsPlanned = round2(
+        journalLines.reduce((sum, line) => sum + line.debit, 0)
+      );
+      const taxPart = gstAcc ? Math.min(totalDebitsPlanned, totalTaxAmount) : 0;
+      const salesPart = round2(totalDebitsPlanned - taxPart);
 
       journalLines.push({ accountId: revenueAcc.id, debit: 0, credit: salesPart });
       if (gstAcc && taxPart > 0) {

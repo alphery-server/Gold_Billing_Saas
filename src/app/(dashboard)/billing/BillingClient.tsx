@@ -103,9 +103,13 @@ function fmt(n: number) {
   }).format(n);
 }
 
-function computeItemPricing(item: BillingCartItem, goldGstPercent: number) {
+function computeItemPricing(
+  item: BillingCartItem,
+  goldGstPercent: number,
+  extraDiscountRupees: number = 0
+) {
   const halfGst = Math.round((goldGstPercent / 2) * 100) / 100;
-  const input: ProductPricingInput = {
+  const baseInput: ProductPricingInput = {
     grossWeight: item.grossWeight,
     stoneWeight: item.stoneWeight,
     wastageType: item.wastageType,
@@ -121,7 +125,17 @@ function computeItemPricing(item: BillingCartItem, goldGstPercent: number) {
     igstPercent: 0,
     roundToNearest: 1,
   };
-  return calculatePricing(input);
+  const base = calculatePricing(baseInput);
+  if (!extraDiscountRupees || extraDiscountRupees <= 0) {
+    return base;
+  }
+  const combinedDiscount =
+    Math.round(((base.discountAmount + extraDiscountRupees) + Number.EPSILON) * 100) / 100;
+  return calculatePricing({
+    ...baseInput,
+    discountType: "AMOUNT",
+    discountValue: combinedDiscount,
+  });
 }
 
 export default function BillingClient({
@@ -346,20 +360,26 @@ export default function BillingClient({
     );
   };
 
+  const totalUnits = cart.reduce((sum, i) => sum + i.qty, 0);
+  const extraDiscountPerUnit =
+    totalUnits > 0 ? Math.round(((discount / totalUnits) + Number.EPSILON) * 100) / 100 : 0;
+
   const itemTotals = cart.map((item) => ({
     item,
-    pricing: computeItemPricing(item, goldGstPercent),
+    pricing: computeItemPricing(item, goldGstPercent, extraDiscountPerUnit),
   }));
 
   const subtotal = itemTotals.reduce((s, t) => s + t.pricing.grossAmount * t.item.qty, 0);
-  const itemLevelDiscount = itemTotals.reduce(
+  const totalDiscount = itemTotals.reduce(
     (s, t) => s + t.pricing.discountAmount * t.item.qty,
     0
   );
-  const totalDiscount = itemLevelDiscount + discount;
+  const taxableTotal = itemTotals.reduce(
+    (s, t) => s + t.pricing.taxableAmount * t.item.qty,
+    0
+  );
   const totalTax = itemTotals.reduce((s, t) => s + t.pricing.totalTaxAmount * t.item.qty, 0);
-  const grandTotal =
-    itemTotals.reduce((s, t) => s + t.pricing.roundedAmount * t.item.qty, 0) - discount;
+  const grandTotal = itemTotals.reduce((s, t) => s + t.pricing.roundedAmount * t.item.qty, 0);
   const change = cashReceived ? Math.max(0, parseFloat(cashReceived) - grandTotal) : 0;
 
   const currentCust = initialCustomers.find((c) => c.id === selectedCustomerId);
@@ -390,7 +410,7 @@ export default function BillingClient({
       : null,
     cashierName,
     items: cart.map((i) => {
-      const pricing = computeItemPricing(i, goldGstPercent);
+      const pricing = computeItemPricing(i, goldGstPercent, extraDiscountPerUnit);
       return {
         name: i.name,
         sku: i.sku,
@@ -407,7 +427,7 @@ export default function BillingClient({
     }),
     subtotal,
     totalDiscount,
-    taxableAmount: Math.max(0, subtotal - totalDiscount),
+    taxableAmount: taxableTotal,
     cgst: totalTax / 2,
     sgst: totalTax / 2,
     totalTax,
@@ -433,20 +453,18 @@ export default function BillingClient({
     setIsSubmitting(true);
     setErrorMessage(null);
 
-    const totalUnits = cart.reduce((sum, i) => sum + i.qty, 0);
-    const extraDiscountPerUnit = totalUnits > 0 ? discount / totalUnits : 0;
-
     const res = await finalizePOSSaleAction({
       customerId: selectedCustomerId || undefined,
       customerPan: effectivePan || undefined,
       estimateId: convertingEstimateId,
       items: cart.map((i) => {
-        const itemPricing = computeItemPricing(i, goldGstPercent);
+        const basePricing = computeItemPricing(i, goldGstPercent, 0);
         return {
           productId: i.productId,
           quantity: i.qty,
           customRatePerGram: i.goldRate,
-          discountAmount: itemPricing.discountAmount + extraDiscountPerUnit,
+          discountAmount:
+            Math.round(((basePricing.discountAmount + extraDiscountPerUnit) + Number.EPSILON) * 100) / 100,
         };
       }),
       payments: [
@@ -486,7 +504,7 @@ export default function BillingClient({
           : null,
         cashierName,
         items: cart.map((i) => {
-          const pricing = computeItemPricing(i, goldGstPercent);
+          const pricing = computeItemPricing(i, goldGstPercent, extraDiscountPerUnit);
           return {
             name: i.name,
             sku: i.sku,
@@ -503,7 +521,7 @@ export default function BillingClient({
         }),
         subtotal,
         totalDiscount,
-        taxableAmount: Math.max(0, subtotal - totalDiscount),
+        taxableAmount: taxableTotal,
         cgst: totalTax / 2,
         sgst: totalTax / 2,
         totalTax,
