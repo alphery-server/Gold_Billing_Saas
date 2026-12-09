@@ -1,14 +1,14 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
+import { useRouter } from "next/navigation";
 import {
-  Plus, Search, Filter, Gem, Eye, Printer, QrCode,
-  Tag, ArrowUpDown, Check, X, ShieldCheck, Sparkles,
-  Layers, Scale, IndianRupee, Image as ImageIcon, ChevronRight
+  Plus, Search, Eye, Printer,
+  Tag, Check, X, ShieldCheck,
+  Layers, Scale, IndianRupee,
 } from "lucide-react";
 import { createProductAction } from "@/app/actions/products";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 import Modal from "@/components/Modal";
 import SlideOver from "@/components/SlideOver";
 
@@ -38,6 +38,8 @@ interface ProductsClientProps {
   purities: { id: string; name: string; fineness: number }[];
   metals: { id: string; name: string }[];
   active22KRate: number;
+  ratesByPurity: Record<string, number>;
+  storeName: string;
 }
 
 export default function ProductsClient({
@@ -46,8 +48,16 @@ export default function ProductsClient({
   purities,
   metals,
   active22KRate,
+  ratesByPurity,
+  storeName,
 }: ProductsClientProps) {
+  const router = useRouter();
+  const [prevInitial, setPrevInitial] = useState(initialProducts);
   const [products, setProducts] = useState<ProductItem[]>(initialProducts);
+  if (prevInitial !== initialProducts) {
+    setPrevInitial(initialProducts);
+    setProducts(initialProducts);
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
   const [selectedPurity, setSelectedPurity] = useState<string>("ALL");
@@ -57,7 +67,6 @@ export default function ProductsClient({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [tagPrinted, setTagPrinted] = useState(false);
-  const mounted = useHasMounted();
 
   // New product form
   const [newProd, setNewProd] = useState({
@@ -129,7 +138,8 @@ export default function ProductsClient({
     const catName = categories.find((c) => c.id === newProd.categoryId)?.name || "Jewellery";
     const purityName = purities.find((p) => p.id === newProd.purityId)?.name || "22K";
     const metalName = metals.find((m) => m.id === newProd.metalId)?.name || "Gold";
-    const approx = Math.round(netWeight * active22KRate + netWeight * newProd.makingChargeRate);
+    const purityRate = ratesByPurity[newProd.purityId] ?? active22KRate;
+    const approx = Math.round(netWeight * purityRate + netWeight * newProd.makingChargeRate);
 
     const newlyCreated: ProductItem = {
       id: res.product.id,
@@ -153,6 +163,8 @@ export default function ProductsClient({
 
     setProducts([newlyCreated, ...products]);
     setShowAddModal(false);
+    notifyRealtimeUpdate("product");
+    router.refresh();
     setNewProd({
       name: "",
       categoryId: categories[0]?.id || "",
@@ -469,7 +481,7 @@ export default function ProductsClient({
             {/* Tag visual rendering */}
             <div className="p-4 rounded-xl border-2 border-dashed border-amber-300 bg-amber-50/40 text-center space-y-2">
               <div className="text-[10px] uppercase font-bold tracking-widest text-amber-900">
-                SRI LAKSHMI JEWELLERS
+                {storeName.toUpperCase()}
               </div>
               <p className="text-xs font-bold text-slate-800 truncate">{tagModalProduct.name}</p>
 
@@ -737,6 +749,23 @@ export default function ProductsClient({
           </div>
         )}
       </SlideOver>
+
+      {tagModalProduct && (
+        <div id="jewellery-printable-receipt" className="hidden print:block p-4 bg-white text-slate-900">
+          <div className="p-4 border-2 border-dashed border-slate-400 text-center space-y-2 max-w-xs mx-auto">
+            <div className="text-xs font-bold uppercase tracking-widest">{storeName}</div>
+            <div className="text-sm font-bold">{tagModalProduct.name}</div>
+            <div className="font-mono text-xs">*{tagModalProduct.barcode}*</div>
+            <div className="text-xs">
+              {tagModalProduct.purity} | HUID: {tagModalProduct.huid || "—"}
+            </div>
+            <div className="text-xs">
+              Gross: {tagModalProduct.grossWeight.toFixed(2)}g | Net: {tagModalProduct.netWeight.toFixed(2)}g
+            </div>
+            <div className="text-sm font-bold">MRP: ₹{tagModalProduct.approxPrice.toLocaleString("en-IN")}</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

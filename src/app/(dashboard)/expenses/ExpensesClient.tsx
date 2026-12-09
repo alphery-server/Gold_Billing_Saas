@@ -1,16 +1,15 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
+import { useRouter } from "next/navigation";
 import {
-  Plus, Search, ChevronDown, X, Check,
-  IndianRupee, Calendar, TrendingUp, Receipt,
-  CreditCard, Banknote, Building2, Truck,
-  Zap, PackageCheck, Megaphone, Landmark, MoreHorizontal,
-  ArrowUpRight, ArrowDownRight, BarChart3,
+  Plus, Search, X,
+  Receipt,
+  CreditCard, Banknote,
+  BarChart3,
 } from "lucide-react";
 import { createExpenseAction } from "@/app/actions/expenses";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 import Modal from "@/components/Modal";
 
 export interface ExpenseRecord {
@@ -37,13 +36,18 @@ function fmt(n: number) {
 }
 
 export default function ExpensesClient({ initialExpenses, categories }: ExpensesClientProps) {
+  const router = useRouter();
+  const [prevInitial, setPrevInitial] = useState(initialExpenses);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>(initialExpenses);
+  if (prevInitial !== initialExpenses) {
+    setPrevInitial(initialExpenses);
+    setExpenses(initialExpenses);
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [showAddModal, setShowAddModal] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const mounted = useHasMounted();
 
   const [form, setForm] = useState({
     description: "",
@@ -135,6 +139,8 @@ export default function ExpensesClient({ initialExpenses, categories }: Expenses
 
     setExpenses([newRecord, ...expenses]);
     setShowAddModal(false);
+    notifyRealtimeUpdate("expense");
+    router.refresh();
     setForm({
       description: "",
       categoryId: categories[0]?.id || "",

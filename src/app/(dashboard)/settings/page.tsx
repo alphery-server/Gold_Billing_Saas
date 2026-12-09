@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 export default async function SettingsPage() {
   const { tenantId } = await getActiveTenantContext();
 
-  const [tenant, storeSetting, purities, users, branches] = await Promise.all([
+  const [tenant, storeSetting, purities, users, branches, subscription, hardwareAudit] = await Promise.all([
     prisma.tenant.findUnique({
       where: { id: tenantId },
     }),
@@ -31,6 +31,15 @@ export default async function SettingsPage() {
       where: { tenantId },
       orderBy: { isDefault: "desc" },
     }),
+    prisma.subscription.findFirst({
+      where: { tenantId },
+      include: { plan: true },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.auditLog.findFirst({
+      where: { tenantId, action: "UPDATE_HARDWARE_SETTINGS", entity: "HardwareSetting" },
+      orderBy: { createdAt: "desc" },
+    }),
   ]);
 
   if (!tenant) {
@@ -39,8 +48,8 @@ export default async function SettingsPage() {
 
   const settingData = {
     tradeLegalName: storeSetting?.tradeLegalName ?? tenant.name,
-    bisLicenseNumber: storeSetting?.bisLicenseNumber ?? "HM/TN/2024/9876",
-    ahcCenterName: storeSetting?.ahcCenterName ?? "Chennai Assaying & Hallmarking Centre (AHC-042)",
+    bisLicenseNumber: storeSetting?.bisLicenseNumber ?? "",
+    ahcCenterName: storeSetting?.ahcCenterName ?? "",
     invoicePrefix: storeSetting?.invoicePrefix ?? "INV-2026-",
     estimatePrefix: storeSetting?.estimatePrefix ?? "EST-2026-",
     goldGstPercent: Number(storeSetting?.goldGstPercent ?? 3.0),
@@ -48,6 +57,24 @@ export default async function SettingsPage() {
     cashPanLimit: Number(storeSetting?.cashPanLimit ?? 200000),
     enforceHuid: storeSetting?.enforceHuid ?? true,
     allowNegativeStock: storeSetting?.allowNegativeStock ?? false,
+  };
+
+  const savedHw =
+    hardwareAudit?.newValues && typeof hardwareAudit.newValues === "object" && !Array.isArray(hardwareAudit.newValues)
+      ? (hardwareAudit.newValues as Record<string, any>)
+      : null;
+
+  const hardwareSetting = {
+    invoiceType: String(savedHw?.invoiceType ?? "THERMAL_3INCH"),
+    printShopLogo: Boolean(savedHw?.printShopLogo ?? true),
+    printHuidQrCode: Boolean(savedHw?.printHuidQrCode ?? true),
+    scaleConnected: Boolean(savedHw?.scaleConnected ?? true),
+    scaleComPort: String(savedHw?.scaleComPort ?? "COM3"),
+    scaleBaudRate: Number(savedHw?.scaleBaudRate ?? 9600),
+    termsFooter: String(
+      savedHw?.termsFooter ??
+        "Gold ornaments sold are subject to standard hallmarking terms. Goods once sold cannot be returned without invoice."
+    ),
   };
 
   const usersList = users.map((u) => ({
@@ -77,6 +104,22 @@ export default async function SettingsPage() {
         panNumber: tenant.panNumber,
       }}
       storeSetting={settingData}
+      hardwareSetting={hardwareSetting}
+      subscription={
+        subscription
+          ? {
+              planName: subscription.plan.name,
+              billingCycle: subscription.plan.billingCycle,
+              price: Number(subscription.plan.price),
+              status: subscription.status,
+              maxBranches: subscription.plan.maxBranches,
+              maxUsers: subscription.plan.maxUsers,
+              maxInvoices: subscription.plan.maxInvoices,
+              expiresAt: subscription.expiresAt ? subscription.expiresAt.toISOString() : null,
+            }
+          : null
+      }
+      branchesCount={branches.length}
       purities={puritiesList}
       users={usersList}
     />

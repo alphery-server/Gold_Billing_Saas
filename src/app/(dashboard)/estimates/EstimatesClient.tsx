@@ -1,22 +1,27 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
+import { useRouter } from "next/navigation";
 import {
-  Plus, Search, ChevronDown, X, Check, Eye,
+  Plus, Search, X, Check, Eye,
   FileText, Clock, CheckCircle2, XCircle, ArrowRight,
-  IndianRupee, Scale, Calendar, Send, Printer,
+  Printer, ShoppingCart,
 } from "lucide-react";
 import { createEstimateAction, updateEstimateStatusAction } from "@/app/actions/estimates";
 import { EstimateStatus } from "@prisma/client";
 import Modal from "@/components/Modal";
 import SlideOver from "@/components/SlideOver";
+import PrintableInvoiceReceipt from "@/components/PrintableInvoiceReceipt";
+import type { ShopDetailsData } from "@/lib/shop-details";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 
 export interface EstimateItemRecord {
   id: string;
+  sku?: string;
+  huid?: string;
   name: string;
   weight: number;
+  netWeight?: number;
   purity: string;
   rate: number;
   makingCharge: number;
@@ -51,9 +56,14 @@ interface EstimatesClientProps {
     grossWeight: number;
     netWeight: number;
     makingChargeValue: number;
+    stoneChargeFixed: number;
+    goldRate: number;
   }[];
   customers: { id: string; name: string; phone: string }[];
   active22KRate: number;
+  gstRatePercent?: number;
+  shopDetails?: ShopDetailsData;
+  cashierName?: string;
 }
 
 function fmt(n: number) {
@@ -77,17 +87,24 @@ export default function EstimatesClient({
   products,
   customers,
   active22KRate,
+  gstRatePercent = 3,
+  shopDetails,
+  cashierName = "Showroom Staff",
 }: EstimatesClientProps) {
+  const router = useRouter();
+  const [prevInitial, setPrevInitial] = useState(initialEstimates);
   const [estimates, setEstimates] = useState<EstimateRecord[]>(initialEstimates);
+  if (prevInitial !== initialEstimates) {
+    setPrevInitial(initialEstimates);
+    setEstimates(initialEstimates);
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<EstimateStatus | "ALL">("ALL");
   const [selectedEstimate, setSelectedEstimate] = useState<EstimateRecord | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
-  const mounted = useHasMounted();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  // New estimate state
   const [selectedCustId, setSelectedCustId] = useState("");
   const [guestName, setGuestName] = useState("");
   const [guestPhone, setGuestPhone] = useState("");
@@ -98,6 +115,7 @@ export default function EstimatesClient({
     {
       productId: string;
       productName: string;
+      purity: string;
       grossWeight: number;
       netWeight: number;
       goldRatePerGram: number;
@@ -126,16 +144,18 @@ export default function EstimatesClient({
     const prod = products.find((p) => p.id === selectedProdId);
     if (!prod) return;
 
+    const rate = prod.goldRate > 0 ? prod.goldRate : active22KRate;
     setEstimateCart([
       ...estimateCart,
       {
         productId: prod.id,
         productName: prod.name,
+        purity: prod.purity,
         grossWeight: prod.grossWeight,
         netWeight: prod.netWeight,
-        goldRatePerGram: active22KRate,
+        goldRatePerGram: rate,
         makingCharge: Math.round(prod.netWeight * prod.makingChargeValue),
-        stoneCharge: 0,
+        stoneCharge: prod.stoneChargeFixed,
         quantity: 1,
       },
     ]);
@@ -189,11 +209,12 @@ export default function EstimatesClient({
       expiryDate: expStr,
       customer: created.customer?.name || guestName || "Walk-in Customer",
       phone: created.customer?.phone || guestPhone || "—",
-      items: created.items.map((i: any) => ({
+      items: created.items.map((i) => ({
         id: i.id,
         name: i.productName,
         weight: Number(i.grossWeight),
-        purity: "22K",
+        netWeight: Number(i.netWeight),
+        purity: i.purity || "22K",
         rate: Number(i.goldRatePerGram),
         makingCharge: Number(i.makingCharge),
         amount: Number(i.totalAmount),
@@ -203,7 +224,7 @@ export default function EstimatesClient({
       discount: Number(created.discountAmount),
       tax: Number(created.taxAmount),
       netAmount: Number(created.netAmount),
-      goldRateSnapshot: `22K: ₹${active22KRate}/g`,
+      goldRateSnapshot: created.items[0] ? `₹${created.items[0].goldRatePerGram}/g` : "—",
       status: created.status,
       notes: created.notes || "",
     };
@@ -215,6 +236,8 @@ export default function EstimatesClient({
     setGuestPhone("");
     setNotes("");
     setDiscount("0");
+    notifyRealtimeUpdate("estimate");
+    router.refresh();
   };
 
   const handleUpdateStatus = async (id: string, newStatus: EstimateStatus) => {
@@ -226,6 +249,8 @@ export default function EstimatesClient({
       if (selectedEstimate && selectedEstimate.id === id) {
         setSelectedEstimate({ ...selectedEstimate, status: newStatus });
       }
+      notifyRealtimeUpdate("estimate");
+      router.refresh();
     }
   };
 
@@ -237,7 +262,7 @@ export default function EstimatesClient({
             className="text-2xl font-bold tracking-tight"
             style={{ fontFamily: "var(--font-display)", color: "var(--text-primary)" }}
           >
-            Estimates & Quotations
+            Estimates &amp; Quotations
           </h1>
           <p className="text-xs font-medium mt-1" style={{ color: "var(--text-muted)" }}>
             {estimates.length} estimates · Gold-rate-locked quotations for customers with Section 269ST compliance
@@ -434,141 +459,139 @@ export default function EstimatesClient({
 
         <form onSubmit={handleCreateEstimate} className="space-y-4 text-xs">
           <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold text-slate-700 block mb-1">Customer Selection</label>
+              <select
+                className="input text-xs w-full bg-white"
+                value={selectedCustId}
+                onChange={(e) => setSelectedCustId(e.target.value)}
+              >
+                <option value="">Walk-in / New Customer</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.phone})
+                  </option>
+                ))}
+              </select>
+            </div>
+            {!selectedCustId && (
+              <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Customer Selection</label>
-                  <select
-                    className="input text-xs w-full bg-white"
-                    value={selectedCustId}
-                    onChange={(e) => setSelectedCustId(e.target.value)}
-                  >
-                    <option value="">Walk-in / New Customer</option>
-                    {customers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.phone})
-                      </option>
-                    ))}
-                  </select>
+                  <label className="font-semibold text-slate-700 block mb-1">Customer Name</label>
+                  <input
+                    className="input text-xs"
+                    placeholder="Name"
+                    value={guestName}
+                    onChange={(e) => setGuestName(e.target.value)}
+                  />
                 </div>
-                {!selectedCustId && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="font-semibold text-slate-700 block mb-1">Customer Name</label>
-                      <input
-                        className="input text-xs"
-                        placeholder="Name"
-                        value={guestName}
-                        onChange={(e) => setGuestName(e.target.value)}
-                      />
-                    </div>
-                    <div>
-                      <label className="font-semibold text-slate-700 block mb-1">Mobile</label>
-                      <input
-                        className="input text-xs"
-                        placeholder="Mobile"
-                        value={guestPhone}
-                        onChange={(e) => setGuestPhone(e.target.value)}
-                      />
-                    </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Mobile</label>
+                  <input
+                    className="input text-xs"
+                    placeholder="Mobile"
+                    value={guestPhone}
+                    onChange={(e) => setGuestPhone(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="p-3 bg-amber-50/60 rounded-xl border border-amber-200 space-y-2">
+            <span className="font-bold text-amber-900 block">Add Jewellery Item</span>
+            <div className="flex gap-2">
+              <select
+                className="input text-xs flex-1 bg-white"
+                value={selectedProdId}
+                onChange={(e) => setSelectedProdId(e.target.value)}
+              >
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.grossWeight.toFixed(2)}g · {p.purity})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleAddItemToCart}
+                className="btn-gold text-xs px-3"
+              >
+                <Plus size={13} /> Add
+              </button>
+            </div>
+          </div>
+
+          {estimateCart.length > 0 && (
+            <div className="border rounded-xl p-3 space-y-2">
+              <span className="font-semibold text-slate-700 block">Quotation Items ({estimateCart.length})</span>
+              {estimateCart.map((item, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center justify-between text-xs py-1 border-b last:border-b-0"
+                >
+                  <div>
+                    <p className="font-bold text-slate-800">{item.productName}</p>
+                    <p className="text-[10px] text-slate-400">
+                      {item.purity} · {item.netWeight.toFixed(2)}g @ ₹{item.goldRatePerGram}/g + ₹{item.makingCharge} making
+                    </p>
                   </div>
-                )}
-              </div>
-
-              {/* Add item row */}
-              <div className="p-3 bg-amber-50/60 rounded-xl border border-amber-200 space-y-2">
-                <span className="font-bold text-amber-900 block">Add Jewellery Item</span>
-                <div className="flex gap-2">
-                  <select
-                    className="input text-xs flex-1 bg-white"
-                    value={selectedProdId}
-                    onChange={(e) => setSelectedProdId(e.target.value)}
-                  >
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.grossWeight.toFixed(2)}g - 22K)
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={handleAddItemToCart}
-                    className="btn-gold text-xs px-3"
-                  >
-                    <Plus size={13} /> Add
-                  </button>
-                </div>
-              </div>
-
-              {/* Cart items */}
-              {estimateCart.length > 0 && (
-                <div className="border rounded-xl p-3 space-y-2">
-                  <span className="font-semibold text-slate-700 block">Quotation Items ({estimateCart.length})</span>
-                  {estimateCart.map((item, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between text-xs py-1 border-b last:border-b-0"
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-900">
+                      {fmt((item.netWeight * item.goldRatePerGram + item.makingCharge + item.stoneCharge) * item.quantity)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setEstimateCart(estimateCart.filter((_, i) => i !== idx))}
+                      className="text-red-500 hover:text-red-700"
                     >
-                      <div>
-                        <p className="font-bold text-slate-800">{item.productName}</p>
-                        <p className="text-[10px] text-slate-400">
-                          {item.netWeight.toFixed(2)}g @ ₹{item.goldRatePerGram}/g + ₹{item.makingCharge} making
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-slate-900">
-                          {fmt((item.netWeight * item.goldRatePerGram + item.makingCharge) * item.quantity)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setEstimateCart(estimateCart.filter((_, i) => i !== idx))}
-                          className="text-red-500 hover:text-red-700"
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                      ✕
+                    </button>
+                  </div>
                 </div>
-              )}
+              ))}
+            </div>
+          )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Discount (₹)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    className="input text-xs"
-                    value={discount}
-                    onChange={(e) => setDiscount(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Notes / Terms</label>
-                  <input
-                    className="input text-xs"
-                    placeholder="Rate validity 7 days"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                  />
-                </div>
-              </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold text-slate-700 block mb-1">Discount (₹)</label>
+              <input
+                type="number"
+                min="0"
+                className="input text-xs"
+                value={discount}
+                onChange={(e) => setDiscount(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="font-semibold text-slate-700 block mb-1">Notes / Terms</label>
+              <input
+                className="input text-xs"
+                placeholder="Rate validity 7 days"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </div>
+          </div>
 
-              <div className="pt-3 border-t flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="btn-outline text-xs px-3"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="btn-gold text-xs px-4"
-                >
-                  {isSubmitting ? "Generating..." : "Generate Estimate"}
-                </button>
-              </div>
-            </form>
+          <div className="pt-3 border-t flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddModal(false)}
+              className="btn-outline text-xs px-3"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="btn-gold text-xs px-4"
+            >
+              {isSubmitting ? "Generating..." : "Generate Estimate"}
+            </button>
+          </div>
+        </form>
       </Modal>
 
       {/* View Estimate Details Slide-Over */}
@@ -576,7 +599,7 @@ export default function EstimatesClient({
         isOpen={!!selectedEstimate}
         onClose={() => setSelectedEstimate(null)}
         title={selectedEstimate ? selectedEstimate.estimateNumber : "Estimate Details"}
-        subtitle={selectedEstimate ? `Issued: ${selectedEstimate.estimateDate}` : ""}
+        subtitle={selectedEstimate ? `Issued: ${selectedEstimate.estimateDate} · Valid until: ${selectedEstimate.expiryDate}` : ""}
       >
         {selectedEstimate && (
           <div className="space-y-4 text-xs">
@@ -592,7 +615,6 @@ export default function EstimatesClient({
               </div>
             </div>
 
-            {/* Items List */}
             <div className="space-y-2">
               <span className="font-semibold text-slate-700 block">Items Quoted</span>
               {selectedEstimate.items.map((i) => (
@@ -600,7 +622,7 @@ export default function EstimatesClient({
                   <div>
                     <p className="font-bold text-slate-800">{i.name}</p>
                     <p className="text-[10px] text-slate-400">
-                      {i.weight}g · Rate: ₹{i.rate}/g · Making: ₹{i.makingCharge}
+                      {i.purity} · {i.weight}g · Rate: ₹{i.rate}/g · Making: ₹{i.makingCharge}
                     </p>
                   </div>
                   <span className="font-bold text-slate-900">{fmt(i.amount)}</span>
@@ -620,7 +642,7 @@ export default function EstimatesClient({
                 </div>
               )}
               <div className="flex justify-between">
-                <span className="text-slate-600">GST (3%)</span>
+                <span className="text-slate-600">GST ({gstRatePercent}%)</span>
                 <span className="font-semibold text-slate-800">{fmt(selectedEstimate.tax)}</span>
               </div>
               <div className="flex justify-between font-bold text-sm text-slate-900 pt-1 border-t border-amber-200">
@@ -629,23 +651,31 @@ export default function EstimatesClient({
               </div>
             </div>
 
-            <div className="flex justify-between items-center pt-2">
-              <div className="flex gap-2">
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
+              <div className="flex flex-wrap gap-2">
                 {selectedEstimate.status === "PENDING" && (
                   <>
                     <button
-                      onClick={() => handleUpdateStatus(selectedEstimate.id, "APPROVED")}
+                      onClick={() => void handleUpdateStatus(selectedEstimate.id, "APPROVED")}
                       className="btn-gold text-xs px-3"
                     >
-                      <Check size={12} /> Customer Approved
+                      <Check size={12} /> Approve
                     </button>
                     <button
-                      onClick={() => handleUpdateStatus(selectedEstimate.id, "CANCELLED")}
+                      onClick={() => void handleUpdateStatus(selectedEstimate.id, "CANCELLED")}
                       className="btn-outline text-xs px-3 text-red-600 border-red-200"
                     >
-                      Cancel Quote
+                      Cancel
                     </button>
                   </>
+                )}
+                {(selectedEstimate.status === "PENDING" || selectedEstimate.status === "APPROVED") && (
+                  <button
+                    onClick={() => router.push(`/billing?estimateId=${selectedEstimate.id}`)}
+                    className="btn-outline text-xs px-3 gap-1 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+                  >
+                    <ShoppingCart size={12} /> Convert to POS Bill
+                  </button>
                 )}
               </div>
               <button
@@ -658,6 +688,46 @@ export default function EstimatesClient({
           </div>
         )}
       </SlideOver>
+
+      {/* Printable Quotation target */}
+      {selectedEstimate && (
+        <PrintableInvoiceReceipt
+          data={{
+            invoiceNumber: selectedEstimate.estimateNumber,
+            date: selectedEstimate.estimateDate,
+            documentTitle: "ESTIMATE / QUOTATION",
+            documentSubtitle: `(Valid Until ${selectedEstimate.expiryDate} · Rate Snapshot Locked)`,
+            gstRatePercent,
+            shopDetails,
+            customer: {
+              name: selectedEstimate.customer,
+              phone: selectedEstimate.phone,
+            },
+            cashierName,
+            items: selectedEstimate.items.map((i) => ({
+              name: i.name,
+              sku: i.sku || "QUOTE",
+              huid: i.huid,
+              purity: i.purity,
+              grossWeight: i.weight,
+              netWeight: i.netWeight ?? i.weight,
+              goldRate: i.rate,
+              makingCharges: i.makingCharge,
+              quantity: i.quantity,
+              total: i.amount,
+            })),
+            subtotal: selectedEstimate.grossAmount,
+            totalDiscount: selectedEstimate.discount,
+            taxableAmount: Math.max(0, selectedEstimate.grossAmount - selectedEstimate.discount),
+            cgst: selectedEstimate.tax / 2,
+            sgst: selectedEstimate.tax / 2,
+            totalTax: selectedEstimate.tax,
+            grandTotal: selectedEstimate.netAmount,
+            paymentMode: "QUOTATION",
+            notes: selectedEstimate.notes,
+          }}
+        />
+      )}
     </div>
   );
 }

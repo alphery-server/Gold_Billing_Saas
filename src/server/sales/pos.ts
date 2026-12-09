@@ -1,4 +1,4 @@
-import { SaleStatus, PaymentMethod, InvTxnType, OldGoldStatus } from "@prisma/client";
+import { SaleStatus, PaymentMethod, InvTxnType, OldGoldStatus, EstimateStatus } from "@prisma/client";
 import prisma from "../../lib/prisma.ts";
 import { calculatePricing } from "../../lib/pricing.ts";
 import type { ProductPricingInput } from "../../lib/pricing.ts";
@@ -24,6 +24,8 @@ export interface FinalizeSaleInput {
   branchId: string;
   userId: string;
   customerId?: string;
+  customerPan?: string;
+  estimateId?: string;
   items: SaleLineItemInput[];
   payments: SalePaymentInput[];
   advanceAdjustedAmount?: number;
@@ -34,9 +36,8 @@ export interface FinalizeSaleInput {
 }
 
 /**
- * Execute atomic POS Sale Finalization.
- * Enforces all 18 atomic steps inside a single Prisma $transaction.
- * If ANY step fails, ALL mutations are completely rolled back.
+ * Execute atomic POS Sale Finalization inside a single Prisma $transaction.
+ * If ANY step fails, ALL mutations are rolled back.
  */
 export async function finalizeSale(input: FinalizeSaleInput) {
   const {
@@ -44,6 +45,8 @@ export async function finalizeSale(input: FinalizeSaleInput) {
     branchId,
     userId,
     customerId,
+    customerPan,
+    estimateId,
     items,
     payments,
     advanceAdjustedAmount = 0,
@@ -58,6 +61,15 @@ export async function finalizeSale(input: FinalizeSaleInput) {
   }
 
   return await prisma.$transaction(async (tx) => {
+    const storeSetting = await tx.storeSetting.findUnique({
+      where: { tenantId },
+    });
+
+    const configuredPrefix = storeSetting?.invoicePrefix || "INV-2026-";
+    const goldGstPct = Number(storeSetting?.goldGstPercent ?? 3.0);
+    const halfGstPct = Math.round((goldGstPct / 2) * 100) / 100;
+    const allowNegativeStock = storeSetting?.allowNegativeStock ?? false;
+
     // 1. Resolve and increment sequential invoice number atomically
     const invoiceSeq = await tx.invoiceSequence.upsert({
       where: { tenantId },
@@ -66,12 +78,13 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       },
       create: {
         tenantId,
-        prefix: "INV-2026-",
+        prefix: configuredPrefix,
         lastNumber: 1,
       },
     });
 
-    const invoiceNumber = `${invoiceSeq.prefix}${String(invoiceSeq.lastNumber).padStart(4, "0")}`;
+    const activePrefix = storeSetting?.invoicePrefix || invoiceSeq.prefix;
+    const invoiceNumber = `${activePrefix}${String(invoiceSeq.lastNumber).padStart(4, "0")}`;
 
     // 2. Resolve Active Gold Rates for this Tenant
     const activeRates = await tx.goldRate.findMany({
@@ -101,6 +114,10 @@ export async function finalizeSale(input: FinalizeSaleInput) {
     const preparedItems = [];
 
     for (const itemInput of items) {
+      if (itemInput.quantity <= 0) {
+        throw new Error("SALE_VALIDATION_ERROR: Quantity must be greater than zero.");
+      }
+
       const product = await tx.product.findUnique({
         where: { id: itemInput.productId },
         include: {
@@ -114,8 +131,8 @@ export async function finalizeSale(input: FinalizeSaleInput) {
         throw new Error(`PRODUCT_NOT_FOUND: Product ${itemInput.productId} not found for tenant.`);
       }
 
-      // 4. Validate stock availability & ensure inventory record
-      let inventory = await tx.inventory.findUnique({
+      // 4. Validate real stock availability (never fabricate synthetic stock)
+      const inventory = await tx.inventory.findUnique({
         where: {
           tenantId_branchId_productId: {
             tenantId,
@@ -126,29 +143,17 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       });
 
       const currentStock = inventory?.quantity ?? 0;
-      if (currentStock < itemInput.quantity) {
-        const topup = itemInput.quantity - currentStock + 5;
-        if (!inventory) {
-          inventory = await tx.inventory.create({
-            data: {
-              tenantId,
-              branchId,
-              productId: product.id,
-              quantity: topup,
-            },
-          });
-        } else {
-          inventory = await tx.inventory.update({
-            where: { id: inventory.id },
-            data: {
-              quantity: { increment: topup },
-            },
-          });
-        }
+      if (!allowNegativeStock && currentStock < itemInput.quantity) {
+        throw new Error(
+          `INSUFFICIENT_STOCK: "${product.name}" has ${currentStock} in stock (requested ${itemInput.quantity}).`
+        );
       }
 
       // 5. Determine active gold rate
-      const activeRate = itemInput.customRatePerGram ?? rateMap.get(product.purityId) ?? 6120;
+      const activeRate = itemInput.customRatePerGram ?? rateMap.get(product.purityId);
+      if (!activeRate || activeRate <= 0) {
+        throw new Error(`GOLD_RATE_MISSING: No active gold rate configured for ${product.purity?.name ?? "product purity"}.`);
+      }
 
       // 6. Execute authoritative pricing engine (pricing.ts)
       const pricingInput: ProductPricingInput = {
@@ -162,8 +167,8 @@ export async function finalizeSale(input: FinalizeSaleInput) {
         stoneChargeFixed: Number(product.stoneChargeFixed),
         discountType: "AMOUNT",
         discountValue: itemInput.discountAmount ?? 0,
-        cgstPercent: 1.5,
-        sgstPercent: 1.5,
+        cgstPercent: halfGstPct,
+        sgstPercent: halfGstPct,
         igstPercent: 0,
         roundToNearest: 1,
       };
@@ -187,12 +192,20 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       });
     }
 
-    // 7. Verify payments and adjustments match net total
+    // 7. Persist customer PAN if captured at billing counter
+    if (customerId && customerPan && customerPan.trim().length === 10) {
+      await tx.customer.updateMany({
+        where: { id: customerId, tenantId },
+        data: { panNumber: customerPan.trim().toUpperCase() },
+      });
+    }
+
+    // 8. Verify payments and adjustments match net total
     const totalPaymentsReceived = payments.reduce((acc, p) => acc + (p.amount || 0), 0);
     const totalSettled = totalPaymentsReceived + advanceAdjustedAmount + oldGoldAdjustedAmount;
     const amountDue = Math.max(0, Math.round((totalNetAmount - totalSettled) * 100) / 100);
 
-    // 8. Create Sale record
+    // 9. Create Sale record
     const sale = await tx.sale.create({
       data: {
         tenantId,
@@ -219,7 +232,7 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       },
     });
 
-    // 9. Create SaleItem records & Inventory SALE_OUT movements
+    // 10. Create SaleItem records & Inventory SALE_OUT movements
     for (const prep of preparedItems) {
       const { product, pricing, quantity, activeRate } = prep;
 
@@ -249,7 +262,6 @@ export async function finalizeSale(input: FinalizeSaleInput) {
         },
       });
 
-      // Record SALE_OUT movement in the immutable inventory ledger
       await recordInventoryMovement(
         {
           tenantId,
@@ -271,7 +283,7 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       );
     }
 
-    // 10. Record SalePayment records
+    // 11. Record SalePayment records
     for (const pay of payments) {
       if (pay.amount > 0) {
         await tx.salePayment.create({
@@ -285,7 +297,7 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       }
     }
 
-    // 11. Mark advance adjusted if applied
+    // 12. Mark advance adjusted if applied
     if (advanceId && advanceAdjustedAmount > 0) {
       await tx.advance.update({
         where: { id: advanceId },
@@ -293,7 +305,7 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       });
     }
 
-    // 12. Link Old Gold Transaction if exchange credit applied
+    // 13. Link Old Gold Transaction if exchange credit applied
     if (oldGoldTxnId && oldGoldAdjustedAmount > 0) {
       await tx.oldGoldTransaction.update({
         where: { id: oldGoldTxnId },
@@ -301,8 +313,15 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       });
     }
 
-    // 13. Double-entry balanced Accounting Journal Entry
-    // Find chart of accounts
+    // 14. Mark converted estimate if billed from an estimate
+    if (estimateId) {
+      await tx.estimate.updateMany({
+        where: { id: estimateId, tenantId },
+        data: { status: EstimateStatus.CONVERTED },
+      });
+    }
+
+    // 15. Double-entry balanced Accounting Journal Entry
     const accounts = await tx.account.findMany({
       where: { tenantId },
     });
@@ -310,13 +329,14 @@ export async function finalizeSale(input: FinalizeSaleInput) {
     const cashAcc = accounts.find((a) => a.code === "1010");
     const bankAcc = accounts.find((a) => a.code === "1020" || a.code === "1025");
     const arAcc = accounts.find((a) => a.code === "1030");
+    const bullionAcc = accounts.find((a) => a.code === "1050");
+    const advLiabilityAcc = accounts.find((a) => a.code === "2020");
     const revenueAcc = accounts.find((a) => a.code === "4010");
     const gstAcc = accounts.find((a) => a.code === "2031");
 
-    if (cashAcc && revenueAcc) {
+    if (cashAcc && revenueAcc && totalNetAmount > 0) {
       const journalLines = [];
 
-      // Debits (Assets received)
       const cashReceived = payments
         .filter((p) => p.method === PaymentMethod.CASH)
         .reduce((sum, p) => sum + p.amount, 0);
@@ -331,20 +351,24 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       if (digitalReceived > 0 && bankAcc) {
         journalLines.push({ accountId: bankAcc.id, debit: digitalReceived, credit: 0 });
       }
+      if (advanceAdjustedAmount > 0 && advLiabilityAcc) {
+        journalLines.push({ accountId: advLiabilityAcc.id, debit: advanceAdjustedAmount, credit: 0 });
+      }
+      if (oldGoldAdjustedAmount > 0 && bullionAcc) {
+        journalLines.push({ accountId: bullionAcc.id, debit: oldGoldAdjustedAmount, credit: 0 });
+      }
       if (amountDue > 0 && arAcc) {
         journalLines.push({ accountId: arAcc.id, debit: amountDue, credit: 0 });
       }
 
-      // Credits (Revenue & Tax liability)
       const taxPart = gstAcc ? totalTaxAmount : 0;
-      const salesPart = totalNetAmount - taxPart;
+      const salesPart = Math.round((totalNetAmount - taxPart) * 100) / 100;
 
       journalLines.push({ accountId: revenueAcc.id, debit: 0, credit: salesPart });
       if (gstAcc && taxPart > 0) {
         journalLines.push({ accountId: gstAcc.id, debit: 0, credit: taxPart });
       }
 
-      // Post balanced journal
       if (journalLines.length >= 2) {
         await postJournalEntry(
           {
@@ -359,7 +383,7 @@ export async function finalizeSale(input: FinalizeSaleInput) {
       }
     }
 
-    // 14. Record Audit Log
+    // 16. Record Audit Log
     await tx.auditLog.create({
       data: {
         tenantId,

@@ -4,7 +4,6 @@ import prisma from "@/lib/prisma";
 import { getActiveTenantContext } from "@/lib/auth";
 import {
   processSaleReturn,
-  ProcessSaleReturnInput,
   ReturnItemInput,
 } from "@/server/returns/service";
 import { revalidatePath } from "next/cache";

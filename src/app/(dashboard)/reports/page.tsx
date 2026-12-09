@@ -16,15 +16,71 @@ export const metadata: Metadata = {
   description: "Gold weight reconciliation, GST filings, inventory valuation & shift P&L.",
 };
 
-export default async function ReportsPage() {
+function resolveDateWindow(range: string): { startDate?: Date; endDate?: Date } {
+  const now = new Date();
+  switch (range) {
+    case "TODAY": {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      return { startDate: start, endDate: now };
+    }
+    case "CURRENT_WEEK": {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      const dayOfWeek = (now.getDay() + 6) % 7; // Monday = 0
+      start.setDate(start.getDate() - dayOfWeek);
+      return { startDate: start, endDate: now };
+    }
+    case "MONTH_TO_DATE": {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      return { startDate: start, endDate: now };
+    }
+    case "FY2026_27": {
+      const fyStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+      const start = new Date(fyStartYear, 3, 1, 0, 0, 0, 0);
+      return { startDate: start, endDate: now };
+    }
+    default:
+      return {};
+  }
+}
+
+function computeObservationDays(
+  startDate: Date | undefined,
+  sales: { invoiceDate: Date }[]
+): number {
+  const nowMs = Date.now();
+  const earliestSaleMs = sales.length > 0
+    ? Math.min(...sales.map((s) => new Date(s.invoiceDate).getTime()))
+    : nowMs;
+  const effectiveStartMs = startDate ? startDate.getTime() : earliestSaleMs;
+  return Math.max(1, Math.ceil((nowMs - effectiveStartMs) / (1000 * 60 * 60 * 24)));
+}
+
+export default async function ReportsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ branch?: string; range?: string }>;
+}) {
   const { tenantId } = await getActiveTenantContext();
+  const resolvedParams = await searchParams;
+
+  const selectedBranch = resolvedParams.branch && resolvedParams.branch !== "ALL"
+    ? resolvedParams.branch
+    : "ALL";
+  const selectedRange = resolvedParams.range || "ALL";
+  const { startDate, endDate } = resolveDateWindow(selectedRange);
+
+  const dateFilter = {
+    ...(startDate && { gte: startDate }),
+    ...(endDate && { lte: endDate }),
+  };
 
   const [
+    tenant,
     dbBranches,
     dbPurities,
     reconResults,
+    latestAudit,
     sales,
-    purchases,
     expenses,
     plReport,
     categories,
@@ -33,6 +89,10 @@ export default async function ReportsPage() {
     dbRates,
     storeSetting,
   ] = await Promise.all([
+    prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { name: true, gstin: true },
+    }),
     prisma.branch.findMany({
       where: { tenantId, isActive: true },
       select: { id: true, name: true },
@@ -41,25 +101,40 @@ export default async function ReportsPage() {
       where: { tenantId },
       orderBy: { fineness: "desc" },
     }),
-    getGoldReconciliationReport(tenantId),
+    getGoldReconciliationReport(tenantId, startDate, endDate, selectedBranch),
+    prisma.auditLog.findFirst({
+      where: {
+        tenantId,
+        action: "PHYSICAL_STOCK_AUDIT",
+        entity: "GoldReconciliation",
+      },
+      orderBy: { createdAt: "desc" },
+    }),
     prisma.sale.findMany({
-      where: { tenantId },
+      where: {
+        tenantId,
+        ...(selectedBranch !== "ALL" && { branchId: selectedBranch }),
+        ...(Object.keys(dateFilter).length > 0 && { invoiceDate: dateFilter }),
+      },
       include: {
-        items: true,
+        customer: { select: { panNumber: true } },
+        items: {
+          include: {
+            product: { select: { categoryId: true } },
+          },
+        },
         payments: true,
       },
       orderBy: { invoiceDate: "desc" },
     }),
-    prisma.purchase.findMany({
-      where: { tenantId },
-      include: { items: true },
-      orderBy: { purchaseDate: "desc" },
-    }),
     prisma.expense.findMany({
-      where: { tenantId },
+      where: {
+        tenantId,
+        ...(Object.keys(dateFilter).length > 0 && { expenseDate: dateFilter }),
+      },
       orderBy: { expenseDate: "desc" },
     }),
-    getProfitAndLossReport(tenantId),
+    getProfitAndLossReport(tenantId, startDate, endDate, selectedBranch),
     prisma.productCategory.findMany({
       where: { tenantId, isActive: true },
     }),
@@ -68,7 +143,10 @@ export default async function ReportsPage() {
       include: { inventory: true },
     }),
     prisma.shift.findFirst({
-      where: { tenantId },
+      where: {
+        tenantId,
+        ...(selectedBranch !== "ALL" && { branchId: selectedBranch }),
+      },
       include: { user: true },
       orderBy: { openedAt: "desc" },
     }),
@@ -83,12 +161,22 @@ export default async function ReportsPage() {
   ]);
 
   const rate22K = Number(dbRates.find((r) => r.purity?.name.includes("22"))?.ratePerGram ?? 6120);
+  const rateByPurityId = new Map<string, number>();
+  for (const r of dbRates) {
+    if (!rateByPurityId.has(r.purityId)) {
+      rateByPurityId.set(r.purityId, Number(r.ratePerGram));
+    }
+  }
+
+  const auditCounts: Record<string, number> =
+    latestAudit?.newValues && typeof latestAudit.newValues === "object" && !Array.isArray(latestAudit.newValues)
+      ? (latestAudit.newValues as Record<string, number>)
+      : {};
 
   // 1. Build Gold Reconciliation rows
   const goldReconciliationData: GoldReconciliationRow[] = [];
   const reconPurityMap = new Map(reconResults.map((r) => [r.purity, r]));
 
-  // Ensure standard purities exist
   const basePurities = dbPurities.length > 0 ? dbPurities : [
     { name: "24K Fine Gold (999)", fineness: 0.999 },
     { name: "22K Hallmarked (916)", fineness: 0.916 },
@@ -106,8 +194,9 @@ export default async function ReportsPage() {
     const karigar = recon?.karigarIssueGrams ?? 0;
     const adj = recon?.adjustmentGrams ?? 0;
     const expected = recon?.expectedClosingGrams ?? Math.round((opening + purch + og + ret - salesOut - karigar + adj) * 1000) / 1000;
-    const physical = recon?.physicalCountGrams ?? expected;
-    const variance = Math.round((physical - expected) * 100) / 100;
+    const recordedPhysical = auditCounts[p.name];
+    const physical = typeof recordedPhysical === "number" ? Number(recordedPhysical) : expected;
+    const variance = Math.round((physical - expected) * 1000) / 1000;
 
     goldReconciliationData.push({
       purity: p.name,
@@ -122,12 +211,14 @@ export default async function ReportsPage() {
       expectedClosingGrams: expected,
       physicalCountGrams: physical,
       varianceGrams: variance,
-      status: variance === 0 ? "MATCHED" : variance > 0 ? "EXCESS" : "SHORTAGE",
+      status: Math.abs(variance) < 0.005 ? "MATCHED" : variance > 0 ? "EXCESS" : "SHORTAGE",
     });
   }
 
-  // 2. Build Daily Sales Report rows
+  // 2. Build Daily Sales Report rows & category sales counts for turnover calculation
   const salesByDateMap = new Map<string, SalesReportRow>();
+  const soldQtyByCategory = new Map<string, number>();
+
   for (const s of sales) {
     const dateStr = new Intl.DateTimeFormat("en-IN", {
       day: "2-digit",
@@ -154,11 +245,17 @@ export default async function ReportsPage() {
     row.invoiceCount += 1;
     row.totalSales += Number(s.netAmount);
     row.gstAmount += Number(s.totalTaxAmount);
+    row.exchangeCredit += Number(s.oldGoldAdjusted ?? 0);
 
     for (const item of s.items) {
       row.grossWeight += Number(item.grossWeight);
       row.goldValue += Number(item.goldValue);
       row.makingCharges += Number(item.makingCharge);
+
+      const catId = item.product?.categoryId;
+      if (catId) {
+        soldQtyByCategory.set(catId, (soldQtyByCategory.get(catId) ?? 0) + (item.quantity || 1));
+      }
     }
 
     for (const p of s.payments) {
@@ -170,17 +267,34 @@ export default async function ReportsPage() {
     }
   }
 
-  const salesReportData = Array.from(salesByDateMap.values()).slice(0, 10);
+  const salesReportData = Array.from(salesByDateMap.values()).slice(0, 30);
 
-  // 3. Build Inventory Category Valuation rows
+  // Compute observation period in days for real turnover calculation
+  const observationDays = computeObservationDays(startDate, sales);
+
+  // 3. Build Inventory Category Valuation rows using per-purity GoldRate + real HUID coverage
   let totalValuation = 0;
+  let stockedSkus = 0;
+  let huidMappedSkus = 0;
+
   const catValMap = new Map<string, { itemCount: number; gross: number; net: number; val: number }>();
   for (const c of categories) {
     catValMap.set(c.id, { itemCount: 0, gross: 0, net: 0, val: 0 });
   }
 
   for (const prod of products) {
-    const qty = prod.inventory.reduce((sum, inv) => sum + inv.quantity, 0);
+    const filteredInv = selectedBranch === "ALL"
+      ? prod.inventory
+      : prod.inventory.filter((inv) => inv.branchId === selectedBranch);
+    const qty = filteredInv.reduce((sum, inv) => sum + inv.quantity, 0);
+
+    if (qty > 0) {
+      stockedSkus += 1;
+      if (prod.huid && prod.huid.trim().length > 0) {
+        huidMappedSkus += 1;
+      }
+    }
+
     if (!catValMap.has(prod.categoryId)) {
       catValMap.set(prod.categoryId, { itemCount: 0, gross: 0, net: 0, val: 0 });
     }
@@ -189,7 +303,8 @@ export default async function ReportsPage() {
     cat.gross += Number(prod.grossWeight) * qty;
     cat.net += Number(prod.netWeight) * qty;
 
-    const prodVal = (Number(prod.netWeight) * rate22K + Number(prod.stoneChargeFixed)) * qty;
+    const purityRate = rateByPurityId.get(prod.purityId) ?? rate22K;
+    const prodVal = (Number(prod.netWeight) * purityRate + Number(prod.stoneChargeFixed)) * qty;
     cat.val += prodVal;
     totalValuation += prodVal;
   }
@@ -197,6 +312,18 @@ export default async function ReportsPage() {
   const inventoryValuationData: InventoryCategoryValuation[] = categories.map((c) => {
     const data = catValMap.get(c.id) ?? { itemCount: 0, gross: 0, net: 0, val: 0 };
     const share = totalValuation > 0 ? Math.round((data.val / totalValuation) * 1000) / 10 : 0;
+    const soldQty = soldQtyByCategory.get(c.id) ?? 0;
+    const turnoverDays = soldQty > 0 && data.itemCount > 0
+      ? Math.max(1, Math.round((data.itemCount / soldQty) * observationDays))
+      : null;
+
+    let status: "FAST" | "OPTIMAL" | "SLOW" = "SLOW";
+    if (soldQty > 0 && turnoverDays !== null) {
+      status = turnoverDays <= 21 ? "FAST" : turnoverDays <= 45 ? "OPTIMAL" : "SLOW";
+    } else if (data.itemCount === 0 && soldQty > 0) {
+      status = "FAST";
+    }
+
     return {
       category: c.name,
       itemCount: data.itemCount,
@@ -204,51 +331,118 @@ export default async function ReportsPage() {
       netWeightGrams: Math.round(data.net * 100) / 100,
       valuationAmount: Math.round(data.val),
       sharePercent: share,
-      turnoverDays: share > 30 ? 18 : share > 15 ? 28 : 45,
-      status: share > 25 ? "FAST" : share > 10 ? "OPTIMAL" : "SLOW",
+      turnoverDays,
+      status,
     };
   });
 
-  // 4. GST Summary
+  // 4. GST Summary (actual taxableAmount + real CASH PAN threshold check)
   const panLimit = Number(storeSetting?.cashPanLimit ?? 200000);
+  const gstRatePercent = Number(storeSetting?.goldGstPercent ?? 3);
   let totalTaxableValue = 0;
   let totalTax = 0;
   let panCompliantCount = 0;
-  let panThresholdCount = 0;
+  let panThresholdVerifiedCount = 0;
+  let panThresholdMissingCount = 0;
 
   for (const s of sales) {
-    totalTaxableValue += Number(s.grossAmount);
+    totalTaxableValue += Number(s.taxableAmount);
     totalTax += Number(s.totalTaxAmount);
-    if (Number(s.netAmount) >= panLimit) {
-      panThresholdCount += 1;
+    const cashPaid = s.payments
+      .filter((p) => p.method === "CASH")
+      .reduce((acc, p) => acc + Number(p.amount), 0);
+
+    if (cashPaid >= panLimit) {
+      if (s.customer?.panNumber && s.customer.panNumber.trim().length >= 10) {
+        panThresholdVerifiedCount += 1;
+      } else {
+        panThresholdMissingCount += 1;
+      }
     } else {
       panCompliantCount += 1;
     }
   }
 
   const halfTax = Math.round((totalTax / 2) * 100) / 100;
+  const now = new Date();
+  const gstPeriod = `${String(now.getMonth() + 1).padStart(2, "0")}${now.getFullYear()}`;
 
-  // 5. Shift Close Data
-  const shiftCashSales = sales.reduce((sum, s) => {
-    const cash = s.payments.filter((p) => p.method === "CASH").reduce((cSum, p) => cSum + Number(p.amount), 0);
-    return sum + cash;
-  }, 0);
-  const shiftCashExpenses = expenses.filter((e) => e.method === "CASH").reduce((sum, e) => sum + Number(e.amount), 0);
-  const openingFloat = latestShift ? Number(latestShift.openingCash) : 25000;
-  const expectedShiftCash = Math.round((openingFloat + shiftCashSales - shiftCashExpenses) * 100) / 100;
-  const actualShiftCash = latestShift?.actualCash ? Number(latestShift.actualCash) : expectedShiftCash;
+  // 5. Shift Close Data scoped strictly to latestShift window
+  let shiftCashSales = 0;
+  let shiftOldGoldOutflow = 0;
+  let shiftCashExpenses = 0;
+  let openingFloat = 0;
+  let expectedShiftCash = 0;
+  let actualShiftCash = 0;
+
+  if (latestShift) {
+    const shiftStart = latestShift.openedAt;
+    const shiftEnd = latestShift.closedAt ?? new Date();
+
+    const [cashSalesAgg, cashOldGoldAgg, cashExpAgg] = await Promise.all([
+      prisma.salePayment.aggregate({
+        _sum: { amount: true },
+        where: {
+          method: "CASH",
+          sale: {
+            tenantId,
+            branchId: latestShift.branchId,
+            invoiceDate: { gte: shiftStart, lte: shiftEnd },
+          },
+        },
+      }),
+      prisma.oldGoldTransaction.aggregate({
+        _sum: { valuationAmount: true },
+        where: {
+          tenantId,
+          branchId: latestShift.branchId,
+          type: "CASH_PURCHASE",
+          createdAt: { gte: shiftStart, lte: shiftEnd },
+        },
+      }),
+      prisma.expense.aggregate({
+        _sum: { amount: true },
+        where: {
+          tenantId,
+          method: "CASH",
+          expenseDate: { gte: shiftStart, lte: shiftEnd },
+        },
+      }),
+    ]);
+
+    openingFloat = Number(latestShift.openingCash);
+    shiftCashSales = Number(cashSalesAgg._sum.amount ?? 0);
+    shiftOldGoldOutflow = Number(cashOldGoldAgg._sum.valuationAmount ?? 0);
+    shiftCashExpenses = Number(cashExpAgg._sum.amount ?? 0);
+
+    expectedShiftCash = latestShift.isLocked && latestShift.expectedCash != null
+      ? Number(latestShift.expectedCash)
+      : Math.round((openingFloat + shiftCashSales - shiftOldGoldOutflow - shiftCashExpenses) * 100) / 100;
+
+    actualShiftCash = latestShift.isLocked && latestShift.actualCash != null
+      ? Number(latestShift.actualCash)
+      : expectedShiftCash;
+  } else {
+    void expenses; // Period expenses already included in plReport
+  }
 
   const shiftData = {
-    shiftNumber: latestShift?.shiftNumber ?? 1,
-    cashierName: latestShift?.user?.name ?? "Cashier Staff",
+    shiftId: latestShift?.id ?? null,
+    shiftNumber: latestShift?.shiftNumber ?? 0,
+    isLocked: latestShift?.isLocked ?? true,
+    cashierName: latestShift?.user?.name ?? "No Active Cashier",
     openingCash: openingFloat,
     cashInflow: shiftCashSales,
-    oldGoldOutflow: 0,
+    oldGoldOutflow: shiftOldGoldOutflow,
     expenseOutflow: shiftCashExpenses,
     expectedCash: expectedShiftCash,
     actualCash: actualShiftCash,
     variance: Math.round((actualShiftCash - expectedShiftCash) * 100) / 100,
-    status: latestShift?.isLocked ? "Shift Balanced & Locked" : "Active Shift Open",
+    status: !latestShift
+      ? "No Shift Opened"
+      : latestShift.isLocked
+        ? "Shift Balanced & Locked"
+        : "Active Shift Open",
   };
 
   return (
@@ -263,10 +457,21 @@ export default async function ReportsPage() {
         cgst: halfTax,
         sgst: halfTax,
         totalTax: Math.round(totalTax * 100) / 100,
+        gstRatePercent,
+        panLimit,
         panCompliantCount,
-        panThresholdCount,
+        panThresholdVerifiedCount,
+        panThresholdMissingCount,
+        tenantGstin: tenant?.gstin || "",
+        gstPeriod,
+        huidMappedCount: huidMappedSkus,
+        huidTotalCount: stockedSkus,
       }}
       branches={dbBranches}
+      selectedBranch={selectedBranch}
+      selectedRange={selectedRange}
+      storeName={tenant?.name || "Showroom"}
+      lastAuditAt={latestAudit?.createdAt ? latestAudit.createdAt.toISOString() : null}
     />
   );
 }

@@ -1,15 +1,15 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
+import { useRouter } from "next/navigation";
 import {
-  Plus, Search, Phone, Mail, MapPin, Building2,
-  ChevronDown, X, Check, FileText, Eye,
-  IndianRupee, Calendar, CreditCard, Truck,
-  ArrowUpRight, ArrowDownRight, TrendingUp, AlertCircle,
+  Plus, Search, Building2,
+  ChevronDown, X,
+  IndianRupee, Calendar, Truck,
+  TrendingUp, AlertCircle,
 } from "lucide-react";
 import { createSupplierAction } from "@/app/actions/purchases";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 import Modal from "@/components/Modal";
 import SlideOver from "@/components/SlideOver";
 
@@ -47,12 +47,17 @@ export default function SuppliersClient({
 }: {
   initialSuppliers?: SupplierData[];
 }) {
+  const router = useRouter();
+  const [prevInitial, setPrevInitial] = useState(initialSuppliers);
   const [suppliers, setSuppliers] = useState<SupplierData[]>(initialSuppliers);
+  if (prevInitial !== initialSuppliers) {
+    setPrevInitial(initialSuppliers);
+    setSuppliers(initialSuppliers);
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState<SupplierData | null>(null);
-  const mounted = useHasMounted();
 
   const filtered = useMemo(() => {
     return suppliers.filter((s) => {
@@ -73,6 +78,8 @@ export default function SuppliersClient({
 
   const handleSupplierAdded = (newSup: SupplierData) => {
     setSuppliers((prev) => [newSup, ...prev]);
+    notifyRealtimeUpdate("supplier");
+    router.refresh();
   };
 
   return (
@@ -333,7 +340,7 @@ export default function SuppliersClient({
       </SlideOver>
 
       {/* Add Supplier Modal */}
-      {mounted && showAddModal && (
+      {showAddModal && (
         <AddSupplierModal
           onClose={() => setShowAddModal(false)}
           onSuccess={handleSupplierAdded}
@@ -360,7 +367,7 @@ function AddSupplierModal({
   const [gstin, setGstin] = useState("");
   const [panNumber, setPanNumber] = useState("");
   const [address, setAddress] = useState("");
-  const [city, setCity] = useState("Chennai");
+  const [city, setCity] = useState("");
   const [creditTermDays, setCreditTermDays] = useState("30");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -375,11 +382,12 @@ function AddSupplierModal({
     setErrorMsg("");
 
     try {
+      const combinedAddress = [address.trim(), city.trim()].filter(Boolean).join(", ");
       const res = await createSupplierAction({
         name,
         phone,
         email: email || undefined,
-        address: address ? `${address}, ${city}` : city,
+        address: combinedAddress || undefined,
         gstin: gstin || undefined,
         panNumber: panNumber || undefined,
         notes: `Contact: ${contactPerson} · Category: ${category} · Terms: ${creditTermDays}d`,

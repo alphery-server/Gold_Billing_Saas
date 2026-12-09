@@ -1,18 +1,17 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
+import { useRouter } from "next/navigation";
 import {
-  Plus, Search, ChevronDown, X, Check, Eye,
-  RefreshCw, ArrowRightLeft, IndianRupee,
-  CheckCircle2, Clock, AlertCircle, Package,
-  ShieldCheck, Scale, ArrowUpRight, ArrowDownRight,
+  Plus, Search, ChevronDown, X, Check,
+  RefreshCw, IndianRupee,
+  CheckCircle2, Clock, AlertCircle,
 } from "lucide-react";
 import {
   lookupSaleForReturnAction,
   processSaleReturnAction,
 } from "@/app/actions/returns";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 import Modal from "@/components/Modal";
 import SlideOver from "@/components/SlideOver";
 
@@ -63,15 +62,22 @@ const STATUS_CONFIG: Record<
 
 export default function ReturnsClient({
   initialReturns = [],
+  currentUserName = "Showroom Staff",
 }: {
   initialReturns?: ReturnRecord[];
+  currentUserName?: string;
 }) {
+  const router = useRouter();
+  const [prevInitial, setPrevInitial] = useState(initialReturns);
   const [returns, setReturns] = useState<ReturnRecord[]>(initialReturns);
+  if (prevInitial !== initialReturns) {
+    setPrevInitial(initialReturns);
+    setReturns(initialReturns);
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<ReturnType | "ALL">("ALL");
   const [selectedReturn, setSelectedReturn] = useState<ReturnRecord | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
-  const mounted = useHasMounted();
 
   const filtered = useMemo(() => {
     return returns.filter((r) => {
@@ -90,6 +96,8 @@ export default function ReturnsClient({
 
   const handleReturnCreated = (newR: ReturnRecord) => {
     setReturns((prev) => [newR, ...prev]);
+    notifyRealtimeUpdate("return");
+    router.refresh();
   };
 
   return (
@@ -300,7 +308,7 @@ export default function ReturnsClient({
                 { label: "Returned Item", value: selectedReturn.returnedItem },
                 { label: "Returned Weight", value: `${selectedReturn.returnedWeight.toFixed(3)}g (${selectedReturn.returnedPurity})` },
                 { label: "Status", value: STATUS_CONFIG[selectedReturn.status]?.label || selectedReturn.status },
-                { label: "Approved By", value: selectedReturn.approvedBy || "Manager" },
+                { label: "Approved By", value: selectedReturn.approvedBy || currentUserName },
               ].map((d) => (
                 <div key={d.label} className="rounded-xl p-3 border bg-slate-50 border-slate-200">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">{d.label}</p>
@@ -333,8 +341,9 @@ export default function ReturnsClient({
       </SlideOver>
 
       {/* New Return Modal */}
-      {mounted && showNewModal && (
+      {showNewModal && (
         <NewReturnModal
+          currentUserName={currentUserName}
           onClose={() => setShowNewModal(false)}
           onSuccess={handleReturnCreated}
         />
@@ -346,9 +355,11 @@ export default function ReturnsClient({
 // ─── New Return Modal Component ───────────────────────────────────────────────
 
 function NewReturnModal({
+  currentUserName,
   onClose,
   onSuccess,
 }: {
+  currentUserName: string;
   onClose: () => void;
   onSuccess: (rec: ReturnRecord) => void;
 }) {
@@ -414,10 +425,15 @@ function NewReturnModal({
       if (!res.success) {
         setErrorMsg(res.error || "Failed to process return.");
       } else {
+        const todayStr = new Intl.DateTimeFormat("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        }).format(new Date());
         const newRecord: ReturnRecord = {
           id: res.returnId!,
           returnNumber: res.creditNoteNumber || `RET-${res.returnId!.slice(-6)}`,
-          date: "Today",
+          date: todayStr,
           type: "RETURN",
           originalInvoice: saleData.invoiceNumber,
           customer: saleData.customerName,
@@ -432,7 +448,7 @@ function NewReturnModal({
           newItemValue: 0,
           differenceAmount: -(parseFloat(refundAmount) || selectedItem.totalCost),
           inspectionNotes: reason,
-          approvedBy: "Manager",
+          approvedBy: currentUserName,
           status: "COMPLETED",
         };
         onSuccess(newRecord);

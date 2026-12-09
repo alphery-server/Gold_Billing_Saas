@@ -1,15 +1,19 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
+import { useRouter } from "next/navigation";
 import {
   BarChart3, Scale, IndianRupee, TrendingUp,
   Download, CheckCircle2, AlertTriangle,
   Layers, FileSpreadsheet, Check, Printer, Package,
-  Lock, AlertCircle, Sparkles
+  Lock, AlertCircle, Sparkles, Unlock
 } from "lucide-react";
-import { recordPhysicalStockAuditAction } from "@/app/actions/reports";
+import {
+  recordPhysicalStockAuditAction,
+  openShiftAction,
+  closeShiftAction,
+} from "@/app/actions/reports";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 import Modal from "@/components/Modal";
 
 type ReportTab = "RECONCILIATION" | "SALES" | "INVENTORY" | "FINANCIAL" | "GST";
@@ -50,7 +54,7 @@ export interface InventoryCategoryValuation {
   netWeightGrams: number;
   valuationAmount: number;
   sharePercent: number;
-  turnoverDays: number;
+  turnoverDays: number | null;
   status: "FAST" | "OPTIMAL" | "SLOW";
 }
 
@@ -67,7 +71,9 @@ interface ReportsClientProps {
     netMarginPct: number;
   };
   shiftData: {
+    shiftId: string | null;
     shiftNumber: number;
+    isLocked: boolean;
     cashierName: string;
     openingCash: number;
     cashInflow: number;
@@ -83,10 +89,21 @@ interface ReportsClientProps {
     cgst: number;
     sgst: number;
     totalTax: number;
+    gstRatePercent: number;
+    panLimit: number;
     panCompliantCount: number;
-    panThresholdCount: number;
+    panThresholdVerifiedCount: number;
+    panThresholdMissingCount: number;
+    tenantGstin: string;
+    gstPeriod: string;
+    huidMappedCount: number;
+    huidTotalCount: number;
   };
   branches: { id: string; name: string }[];
+  selectedBranch: string;
+  selectedRange: string;
+  storeName: string;
+  lastAuditAt: string | null;
 }
 
 export default function ReportsClient({
@@ -97,21 +114,53 @@ export default function ReportsClient({
   shiftData,
   gstData,
   branches,
+  selectedBranch,
+  selectedRange,
+  storeName,
+  lastAuditAt,
 }: ReportsClientProps) {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<ReportTab>("RECONCILIATION");
-  const [dateRange, setDateRange] = useState("CURRENT_WEEK");
-  const [selectedBranch, setSelectedBranch] = useState(branches[0]?.id || "ALL");
   const [showReconcileModal, setShowReconcileModal] = useState(false);
+  const [prevReconData, setPrevReconData] = useState(goldReconciliationData);
   const [countInputs, setCountInputs] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
     for (const r of goldReconciliationData) {
-      initial[r.purity] = r.expectedClosingGrams.toFixed(2);
+      initial[r.purity] = (r.physicalCountGrams ?? r.expectedClosingGrams).toFixed(2);
     }
     return initial;
   });
+  if (prevReconData !== goldReconciliationData) {
+    setPrevReconData(goldReconciliationData);
+    const next: Record<string, string> = {};
+    for (const r of goldReconciliationData) {
+      next[r.purity] = (r.physicalCountGrams ?? r.expectedClosingGrams).toFixed(2);
+    }
+    setCountInputs(next);
+  }
+
   const [reconcileSuccess, setReconcileSuccess] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const mounted = useHasMounted();
+  const [showOpenShiftModal, setShowOpenShiftModal] = useState(false);
+  const [openingCashInput, setOpeningCashInput] = useState("25000");
+  const [showCloseShiftModal, setShowCloseShiftModal] = useState(false);
+  const [prevExpectedCash, setPrevExpectedCash] = useState(shiftData.expectedCash);
+  const [actualCashInput, setActualCashInput] = useState(() => shiftData.expectedCash.toFixed(2));
+  if (prevExpectedCash !== shiftData.expectedCash) {
+    setPrevExpectedCash(shiftData.expectedCash);
+    setActualCashInput(shiftData.expectedCash.toFixed(2));
+  }
+  const [shiftNotes, setShiftNotes] = useState("");
+  const [shiftError, setShiftError] = useState("");
+  const [shiftBusy, setShiftBusy] = useState(false);
+
+  const updateFilterParams = (nextBranch: string, nextRange: string) => {
+    const params = new URLSearchParams();
+    if (nextBranch && nextBranch !== "ALL") params.set("branch", nextBranch);
+    if (nextRange && nextRange !== "ALL") params.set("range", nextRange);
+    const qs = params.toString();
+    router.push(qs ? `/reports?${qs}` : "/reports");
+  };
 
   // Totals for Gold Reconciliation
   const reconTotals = useMemo(() => {
@@ -121,10 +170,11 @@ export default function ReportsClient({
         inflow: acc.inflow + r.purchaseInGrams + r.oldGoldInGrams + r.returnsInGrams,
         outflow: acc.outflow + r.salesOutGrams + r.karigarIssueGrams,
         expected: acc.expected + r.expectedClosingGrams,
+        pureEquiv: acc.pureEquiv + r.expectedClosingGrams * r.fineness,
         physical: acc.physical + r.physicalCountGrams,
         variance: acc.variance + r.varianceGrams,
       }),
-      { opening: 0, inflow: 0, outflow: 0, expected: 0, physical: 0, variance: 0 }
+      { opening: 0, inflow: 0, outflow: 0, expected: 0, pureEquiv: 0, physical: 0, variance: 0 }
     );
   }, [goldReconciliationData]);
 
@@ -152,13 +202,53 @@ export default function ReportsClient({
     for (const [k, v] of Object.entries(countInputs)) {
       numericCounts[k] = parseFloat(v) || 0;
     }
-    await recordPhysicalStockAuditAction(numericCounts);
+    const res = await recordPhysicalStockAuditAction(numericCounts);
     setIsSubmitting(false);
-    setReconcileSuccess(true);
-    setTimeout(() => {
-      setReconcileSuccess(false);
-      setShowReconcileModal(false);
-    }, 1500);
+    if (res.success) {
+      setReconcileSuccess(true);
+      notifyRealtimeUpdate("report");
+      router.refresh();
+      setTimeout(() => {
+        setReconcileSuccess(false);
+        setShowReconcileModal(false);
+      }, 1200);
+    }
+  };
+
+  const handleOpenShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setShiftError("");
+    setShiftBusy(true);
+    const res = await openShiftAction(parseFloat(openingCashInput) || 0, selectedBranch);
+    setShiftBusy(false);
+    if (!res.success) {
+      setShiftError(res.error || "Failed to open shift.");
+      return;
+    }
+    setShowOpenShiftModal(false);
+    notifyRealtimeUpdate("report");
+    router.refresh();
+  };
+
+  const handleCloseShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!shiftData.shiftId) return;
+    setShiftError("");
+    setShiftBusy(true);
+    const res = await closeShiftAction(
+      shiftData.shiftId,
+      parseFloat(actualCashInput) || 0,
+      shiftNotes.trim() || undefined
+    );
+    setShiftBusy(false);
+    if (!res.success) {
+      setShiftError(res.error || "Failed to close shift.");
+      return;
+    }
+    setShowCloseShiftModal(false);
+    setShiftNotes("");
+    notifyRealtimeUpdate("report");
+    router.refresh();
   };
 
   const handleExportCSV = () => {
@@ -216,7 +306,7 @@ export default function ReportsClient({
           {/* Branch Picker */}
           <select
             value={selectedBranch}
-            onChange={(e) => setSelectedBranch(e.target.value)}
+            onChange={(e) => updateFilterParams(e.target.value, selectedRange)}
             className="input text-xs font-medium py-2 px-3 h-9 bg-white"
             style={{ width: "auto" }}
           >
@@ -230,15 +320,16 @@ export default function ReportsClient({
 
           {/* Date Range */}
           <select
-            value={dateRange}
-            onChange={(e) => setDateRange(e.target.value)}
+            value={selectedRange}
+            onChange={(e) => updateFilterParams(selectedBranch, e.target.value)}
             className="input text-xs font-medium py-2 px-3 h-9 bg-white"
             style={{ width: "auto" }}
           >
+            <option value="ALL">All Time Ledger</option>
             <option value="TODAY">Today</option>
             <option value="CURRENT_WEEK">Current Week</option>
             <option value="MONTH_TO_DATE">Month to Date</option>
-            <option value="FY2026_27">FY 2026–27 (YTD)</option>
+            <option value="FY2026_27">Current FY (YTD)</option>
           </select>
 
           <button
@@ -282,7 +373,8 @@ export default function ReportsClient({
             <span className="text-xs font-semibold text-slate-500">grams</span>
           </div>
           <div className="mt-1 flex items-center gap-1 text-[11px] text-emerald-600 font-medium">
-            <CheckCircle2 size={12} /> Pure equiv: {(reconTotals.expected * 0.916).toFixed(1)}g (22K)
+            <CheckCircle2 size={12} /> Fine 24K equiv: {reconTotals.pureEquiv.toFixed(1)}g
+            {lastAuditAt ? ` • Audited` : ""}
           </div>
         </div>
 
@@ -758,7 +850,7 @@ export default function ReportsClient({
                         </div>
                       </td>
                       <td className="py-3.5 px-3 text-center text-slate-600 font-medium">
-                        {row.turnoverDays} days avg
+                        {row.turnoverDays !== null ? `${row.turnoverDays} days avg` : "—"}
                       </td>
                       <td className="py-3.5 px-4 text-center">
                         {row.status === "FAST" && (
@@ -838,12 +930,39 @@ export default function ReportsClient({
                 <div>
                   <h3 className="font-bold text-sm text-slate-900">Cash Drawer & Shift Close</h3>
                   <p className="text-xs text-slate-500">
-                    Shift #{shiftData.shiftNumber} · Cashier: {shiftData.cashierName}
+                    {shiftData.shiftId ? `Shift #${shiftData.shiftNumber}` : "No Shift Yet"} · Cashier: {shiftData.cashierName}
                   </p>
                 </div>
-                <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                  <Lock size={12} /> {shiftData.status}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full ${
+                    shiftData.isLocked ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
+                  }`}>
+                    {shiftData.isLocked ? <Lock size={12} /> : <Unlock size={12} />} {shiftData.status}
+                  </span>
+                  {(!shiftData.shiftId || shiftData.isLocked) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShiftError("");
+                        setShowOpenShiftModal(true);
+                      }}
+                      className="btn-gold text-xs px-2.5 py-1"
+                    >
+                      Open Shift
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShiftError("");
+                        setShowCloseShiftModal(true);
+                      }}
+                      className="btn-outline text-xs px-2.5 py-1"
+                    >
+                      Close Shift
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-2.5 text-xs">
@@ -890,15 +1009,15 @@ export default function ReportsClient({
                   GSTR-1 Outward Supplies Summary (HSN 7113 — Jewellery)
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Applicable GST: 3% (1.5% CGST + 1.5% SGST for Intra-State; 3% IGST for Inter-State)
+                  Applicable GST: {gstData.gstRatePercent}% ({(gstData.gstRatePercent / 2).toFixed(2)}% CGST + {(gstData.gstRatePercent / 2).toFixed(2)}% SGST for Intra-State)
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => {
                     const jsonStr = JSON.stringify({
-                      gstin: "33AAAAA0000A1Z5",
-                      period: "092026",
+                      gstin: gstData.tenantGstin || "UNREGISTERED",
+                      period: gstData.gstPeriod,
                       b2c: {
                         taxableValue: gstData.taxableValue,
                         cgst: gstData.cgst,
@@ -910,8 +1029,9 @@ export default function ReportsClient({
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement("a");
                     a.href = url;
-                    a.download = "GSTR1_Outward_Supplies.json";
+                    a.download = `GSTR1_${gstData.gstPeriod}_Outward_Supplies.json`;
                     a.click();
+                    URL.revokeObjectURL(url);
                   }}
                   className="btn-gold gap-1.5 text-xs py-1.5 px-3"
                 >
@@ -926,11 +1046,15 @@ export default function ReportsClient({
                 <p className="text-base font-bold text-slate-800 mt-1">₹{gstData.taxableValue.toLocaleString("en-IN")}</p>
               </div>
               <div className="p-3 bg-slate-50 rounded-lg">
-                <span className="text-[11px] font-semibold text-slate-500 uppercase">CGST (1.5%)</span>
+                <span className="text-[11px] font-semibold text-slate-500 uppercase">
+                  CGST ({(gstData.gstRatePercent / 2).toFixed(2)}%)
+                </span>
                 <p className="text-base font-bold text-emerald-700 mt-1">₹{gstData.cgst.toLocaleString("en-IN")}</p>
               </div>
               <div className="p-3 bg-slate-50 rounded-lg">
-                <span className="text-[11px] font-semibold text-slate-500 uppercase">SGST (1.5%)</span>
+                <span className="text-[11px] font-semibold text-slate-500 uppercase">
+                  SGST ({(gstData.gstRatePercent / 2).toFixed(2)}%)
+                </span>
                 <p className="text-base font-bold text-emerald-700 mt-1">₹{gstData.sgst.toLocaleString("en-IN")}</p>
               </div>
               <div className="p-3 bg-slate-50 rounded-lg">
@@ -940,11 +1064,27 @@ export default function ReportsClient({
             </div>
 
             <div className="text-xs text-slate-600 bg-slate-50 p-3 rounded-lg border border-slate-200 space-y-1">
-              <div className="font-semibold text-slate-800">Compliance Verification Checklist:</div>
+              <div className="font-semibold text-slate-800">
+                Compliance Verification Checklist (GSTIN: {gstData.tenantGstin || "Not Configured"}):
+              </div>
               <ul className="list-disc list-inside space-y-0.5 text-slate-600">
-                <li>B2C Invoices below PAN threshold: {gstData.panCompliantCount} bills verified</li>
-                <li>B2C Invoices exceeding PAN threshold with valid PAN captured: {gstData.panThresholdCount} bills verified</li>
-                <li>100% articles mapped with 6-digit Hallmark Unique Identification (HUID)</li>
+                <li>
+                  Invoices with cash receipts under ₹{gstData.panLimit.toLocaleString("en-IN")} PAN limit: {gstData.panCompliantCount} bills
+                </li>
+                <li>
+                  High-value cash invoices (≥ ₹{gstData.panLimit.toLocaleString("en-IN")}) with PAN captured: {gstData.panThresholdVerifiedCount} verified
+                  {gstData.panThresholdMissingCount > 0 && (
+                    <span className="text-red-600 font-semibold">
+                      {" "}• {gstData.panThresholdMissingCount} missing customer PAN
+                    </span>
+                  )}
+                </li>
+                <li>
+                  Stocked articles mapped with 6-digit HUID: {gstData.huidMappedCount} of {gstData.huidTotalCount} SKUs
+                  {gstData.huidTotalCount > 0
+                    ? ` (${Math.round((gstData.huidMappedCount / gstData.huidTotalCount) * 100)}%)`
+                    : ""}
+                </li>
               </ul>
             </div>
           </div>
@@ -1023,6 +1163,136 @@ export default function ReportsClient({
           </div>
         )}
       </Modal>
+
+      {/* ─── OPEN SHIFT MODAL ─────────────────────────────────────────────── */}
+      <Modal
+        isOpen={showOpenShiftModal}
+        onClose={() => setShowOpenShiftModal(false)}
+        title="Open New POS Cashier Shift"
+        icon={<Unlock className="text-amber-600" size={20} />}
+        maxWidth="max-w-sm"
+      >
+        <form onSubmit={handleOpenShift} className="space-y-4">
+          {shiftError && (
+            <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+              {shiftError}
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Opening Cash Drawer Float (₹)
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              required
+              value={openingCashInput}
+              onChange={(e) => setOpeningCashInput(e.target.value)}
+              className="input text-sm font-bold"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowOpenShiftModal(false)} className="btn-outline text-xs px-4">
+              Cancel
+            </button>
+            <button type="submit" disabled={shiftBusy} className="btn-gold text-xs px-4">
+              {shiftBusy ? "Opening..." : "Open Shift"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ─── CLOSE SHIFT MODAL ────────────────────────────────────────────── */}
+      <Modal
+        isOpen={showCloseShiftModal}
+        onClose={() => setShowCloseShiftModal(false)}
+        title={`Close & Reconcile Shift #${shiftData.shiftNumber}`}
+        icon={<Lock className="text-emerald-600" size={20} />}
+        maxWidth="max-w-sm"
+      >
+        <form onSubmit={handleCloseShift} className="space-y-4">
+          {shiftError && (
+            <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+              {shiftError}
+            </div>
+          )}
+          <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
+            <div className="flex justify-between">
+              <span className="text-slate-600">System Expected Cash</span>
+              <span className="font-bold text-slate-900">₹{shiftData.expectedCash.toLocaleString("en-IN")}</span>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Actual Physical Cash Counted (₹)
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              required
+              value={actualCashInput}
+              onChange={(e) => setActualCashInput(e.target.value)}
+              className="input text-sm font-bold"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Reconciliation Notes (optional)
+            </label>
+            <input
+              type="text"
+              value={shiftNotes}
+              onChange={(e) => setShiftNotes(e.target.value)}
+              placeholder="e.g., Matched drawer denominations"
+              className="input text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowCloseShiftModal(false)} className="btn-outline text-xs px-4">
+              Cancel
+            </button>
+            <button type="submit" disabled={shiftBusy} className="btn-gold text-xs px-4">
+              {shiftBusy ? "Locking..." : "Confirm & Lock Shift"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ─── PRINTABLE SUMMARY SECTION FOR window.print() ─────────────────── */}
+      {activeTab === "INVENTORY" && (
+        <div id="jewellery-printable-receipt" className="hidden print:block p-6 bg-white text-slate-900">
+          <div className="border-b pb-3 mb-4">
+            <h2 className="text-lg font-bold">{storeName} — Inventory Valuation Summary</h2>
+            <p className="text-xs text-slate-500">
+              Total Pieces: {totalInventoryPieces} • Portfolio Valuation: ₹{totalInventoryValuation.toLocaleString("en-IN")}
+            </p>
+          </div>
+          <table className="w-full text-xs border-collapse">
+            <thead>
+              <tr className="border-b font-semibold text-left">
+                <th className="py-2">Category</th>
+                <th className="py-2 text-right">Qty</th>
+                <th className="py-2 text-right">Gross (g)</th>
+                <th className="py-2 text-right">Net (g)</th>
+                <th className="py-2 text-right">Valuation (₹)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {inventoryValuationData.map((row) => (
+                <tr key={row.category} className="border-b">
+                  <td className="py-1.5 font-medium">{row.category}</td>
+                  <td className="py-1.5 text-right">{row.itemCount}</td>
+                  <td className="py-1.5 text-right">{row.grossWeightGrams.toFixed(2)}</td>
+                  <td className="py-1.5 text-right">{row.netWeightGrams.toFixed(2)}</td>
+                  <td className="py-1.5 text-right font-semibold">₹{row.valuationAmount.toLocaleString("en-IN")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

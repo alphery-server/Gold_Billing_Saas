@@ -19,17 +19,23 @@ export async function finalizePOSSaleAction(
       orderBy: { isDefault: "desc" },
     });
 
+    if (!branch && !input.branchId) {
+      return { success: false, error: "No active showroom branch configured." };
+    }
+
     const result = await finalizeSale({
       ...input,
       tenantId,
-      branchId: input.branchId || branch?.id || "branch-main",
+      branchId: input.branchId || branch!.id,
       userId: session.userId,
     });
 
-    // Revalidate dashboard routes that display stock or financial data
     revalidatePath("/billing");
     revalidatePath("/invoices");
+    revalidatePath("/estimates");
     revalidatePath("/inventory");
+    revalidatePath("/products");
+    revalidatePath("/customers");
     revalidatePath("/dashboard");
     revalidatePath("/reports");
 
@@ -40,11 +46,13 @@ export async function finalizePOSSaleAction(
       totalNetAmount: result.totalNetAmount,
       totalGoldWeightSold: result.totalGoldWeightSold,
     };
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("finalizePOSSaleAction error:", error);
+    const message =
+      error instanceof Error ? error.message : "Failed to finalize sale in database.";
     return {
       success: false,
-      error: error?.message || "Failed to finalize sale in database.",
+      error: message,
     };
   }
 }
@@ -54,49 +62,68 @@ export async function searchProductsAction(query: string) {
     const { tenantId } = await getActiveTenantContext();
     if (!tenantId) return [];
 
-    const products = await prisma.product.findMany({
-      where: {
-        tenantId,
-        isActive: true,
-        OR: [
-          { name: { contains: query, mode: "insensitive" } },
-          { sku: { contains: query, mode: "insensitive" } },
-          { barcode: { contains: query, mode: "insensitive" } },
-          { huid: { contains: query, mode: "insensitive" } },
-        ],
-      },
-      include: {
-        inventory: true,
-        purity: true,
-        category: true,
-        metal: true,
-      },
-      take: 15,
-    });
+    const trimmed = query.trim();
+    if (!trimmed) return [];
 
-    return products.map((p) => ({
-      id: p.id,
-      productId: p.id,
-      name: p.name,
-      sku: p.sku,
-      category: p.category.name,
-      metal: p.metal.name,
-      purity: p.purity?.name ?? "22K",
-      barcode: p.barcode ?? p.sku,
-      huid: p.huid ?? "",
-      grossWeight: Number(p.grossWeight),
-      stoneWeight: Number(p.stoneWeight),
-      netWeight: Number(p.netWeight),
-      wastageType: p.wastageType,
-      wastageValue: Number(p.wastageValue),
-      makingChargeType: p.makingChargeType,
-      makingChargeValue: Number(p.makingChargeValue),
-      stoneChargeFixed: Number(p.stoneChargeFixed),
-      goldRate: 6120,
-      qty: 1,
-      discount: 0,
-      stockQty: p.inventory.reduce((sum, inv) => sum + inv.quantity, 0),
-    }));
+    const [products, dbRates] = await Promise.all([
+      prisma.product.findMany({
+        where: {
+          tenantId,
+          isActive: true,
+          OR: [
+            { name: { contains: trimmed, mode: "insensitive" } },
+            { sku: { contains: trimmed, mode: "insensitive" } },
+            { barcode: { contains: trimmed, mode: "insensitive" } },
+            { huid: { contains: trimmed, mode: "insensitive" } },
+          ],
+        },
+        include: {
+          inventory: true,
+          purity: true,
+          category: true,
+          metal: true,
+        },
+        take: 25,
+      }),
+      prisma.goldRate.findMany({
+        where: { tenantId },
+        include: { purity: true },
+        orderBy: { effectiveAt: "desc" },
+        take: 40,
+      }),
+    ]);
+
+    const rate22K = Number(dbRates.find((r) => r.purity?.name.includes("22"))?.ratePerGram ?? 0);
+
+    return products.map((p) => {
+      const pRate = Number(
+        dbRates.find((r) => r.purityId === p.purityId)?.ratePerGram ?? rate22K
+      );
+      return {
+        id: p.id,
+        productId: p.id,
+        purityId: p.purityId,
+        name: p.name,
+        sku: p.sku,
+        category: p.category.name,
+        metal: p.metal.name,
+        purity: p.purity?.name ?? "22K",
+        barcode: p.barcode ?? p.sku,
+        huid: p.huid ?? "",
+        grossWeight: Number(p.grossWeight),
+        stoneWeight: Number(p.stoneWeight),
+        netWeight: Number(p.netWeight),
+        wastageType: p.wastageType,
+        wastageValue: Number(p.wastageValue),
+        makingChargeType: p.makingChargeType,
+        makingChargeValue: Number(p.makingChargeValue),
+        stoneChargeFixed: Number(p.stoneChargeFixed),
+        goldRate: pRate,
+        qty: 1,
+        discount: 0,
+        stockQty: p.inventory.reduce((sum, inv) => sum + inv.quantity, 0),
+      };
+    });
   } catch (error) {
     console.error("searchProductsAction error:", error);
     return [];
@@ -115,10 +142,12 @@ export async function fetchCustomersAction() {
         name: true,
         phone: true,
         email: true,
+        city: true,
+        address: true,
         panNumber: true,
       },
       orderBy: { name: "asc" },
-      take: 50,
+      take: 100,
     });
   } catch (error) {
     console.error("fetchCustomersAction error:", error);

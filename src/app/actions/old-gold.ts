@@ -4,7 +4,6 @@ import prisma from "@/lib/prisma";
 import { getActiveTenantContext } from "@/lib/auth";
 import {
   recordOldGoldTransaction,
-  RecordOldGoldInput,
 } from "@/server/old-gold/service";
 import { OldGoldType } from "@prisma/client";
 import { revalidatePath } from "next/cache";

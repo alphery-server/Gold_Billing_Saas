@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   TrendingUp,
   ShoppingCart,
@@ -30,6 +32,7 @@ interface DashboardClientProps {
   branchName: string;
   kpis: {
     todaySales: number;
+    yesterdaySales: number;
     todayInvoices: number;
     todayGoldGrams: number;
     outstandingDues: number;
@@ -42,7 +45,9 @@ interface DashboardClientProps {
     rate24K: number;
     rate22K: number;
     rate18K: number;
+    rate22KChangePct: number;
   };
+  rateHistory: { time: string; rate: number }[];
   recentTransactions: {
     id: string;
     customer: string;
@@ -73,7 +78,15 @@ function fmt(n: number) {
   }).format(n);
 }
 
-const CustomTooltip = ({ active, payload, label }: { active?: boolean; payload?: { value: number; name: string; }[]; label?: string }) => {
+const CustomTooltip = ({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: { value: number; name: string }[];
+  label?: string;
+}) => {
   if (active && payload && payload.length) {
     return (
       <div className="card p-3 text-sm shadow-lg border border-slate-200" style={{ minWidth: 160 }}>
@@ -82,7 +95,7 @@ const CustomTooltip = ({ active, payload, label }: { active?: boolean; payload?:
           <p key={i} className="flex justify-between gap-4 py-0.5">
             <span className="text-slate-500 text-xs font-medium">{p.name}</span>
             <span className="font-semibold text-xs text-slate-900">
-              {p.name === "rate" ? `₹${p.value}/g` : fmt(p.value)}
+              {p.name === "rate" ? `₹${p.value.toLocaleString("en-IN")}/g` : fmt(p.value)}
             </span>
           </p>
         ))}
@@ -99,10 +112,12 @@ export default function DashboardClient({
   kpis,
   weeklyData,
   rates,
+  rateHistory,
   recentTransactions,
   monthlySnapshot,
   lowStockAlerts,
 }: DashboardClientProps) {
+  const router = useRouter();
   const currentDateStr = new Intl.DateTimeFormat("en-IN", {
     weekday: "long",
     year: "numeric",
@@ -110,21 +125,28 @@ export default function DashboardClient({
     day: "numeric",
   }).format(new Date());
 
-  const goldData = [
-    { time: "9am", rate: rates.rate22K - 40 },
-    { time: "11am", rate: rates.rate22K - 15 },
-    { time: "1pm", rate: rates.rate22K - 5 },
-    { time: "3pm", rate: rates.rate22K },
-    { time: "Current", rate: rates.rate22K },
-  ];
+  const salesDeltaPct =
+    kpis.yesterdaySales > 0
+      ? Math.round(((kpis.todaySales - kpis.yesterdaySales) / kpis.yesterdaySales) * 100)
+      : null;
+
+  const goldData =
+    rateHistory.length > 0
+      ? rateHistory
+      : rates.rate22K > 0
+        ? [{ time: "Current", rate: rates.rate22K }]
+        : [];
 
   const kpiCards = [
     {
       label: "Today's Sales",
       value: fmt(kpis.todaySales),
       sub: `${kpis.todayInvoices} invoice${kpis.todayInvoices === 1 ? "" : "s"} issued`,
-      change: kpis.todayInvoices > 0 ? `+${kpis.todayInvoices}` : "0",
-      positive: true,
+      change:
+        salesDeltaPct !== null
+          ? `${salesDeltaPct >= 0 ? "+" : ""}${salesDeltaPct}% vs yest.`
+          : `${kpis.todayInvoices} today`,
+      positive: salesDeltaPct !== null ? salesDeltaPct >= 0 : true,
       icon: <ShoppingCart size={20} />,
       color: "#4f46e5",
       bg: "#eef2ff",
@@ -133,8 +155,8 @@ export default function DashboardClient({
     {
       label: "Gold Sold (Today)",
       value: `${kpis.todayGoldGrams.toFixed(2)} g`,
-      sub: "Net gold dispatched",
-      change: kpis.todayGoldGrams > 0 ? "+Live" : "0.0 g",
+      sub: "Gross gold dispatched",
+      change: kpis.todayGoldGrams > 0 ? "Live" : "0.0 g",
       positive: true,
       icon: <Scale size={20} />,
       color: "#b45309",
@@ -154,11 +176,12 @@ export default function DashboardClient({
     },
     {
       label: "Stock Value",
-      value: kpis.stockValue > 10000000 
-        ? `₹${(kpis.stockValue / 10000000).toFixed(2)} Cr`
-        : `₹${(kpis.stockValue / 100000).toFixed(2)} Lakh`,
+      value:
+        kpis.stockValue > 10000000
+          ? `₹${(kpis.stockValue / 10000000).toFixed(2)} Cr`
+          : `₹${(kpis.stockValue / 100000).toFixed(2)} Lakh`,
       sub: `${kpis.stockPieces} items in inventory`,
-      change: "Audited",
+      change: "Live DB",
       positive: true,
       icon: <Package size={20} />,
       color: "#059669",
@@ -183,16 +206,16 @@ export default function DashboardClient({
             className="text-2xl font-bold tracking-tight text-slate-900"
             style={{ fontFamily: "var(--font-display)" }}
           >
-            Good day, {userName} 👋
+            Good day, {userName}
           </h1>
           <p className="text-xs font-medium mt-1 text-slate-500">
             {currentDateStr} · {storeName} · {branchName}
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <a href="/billing" className="btn-gold shadow-sm" id="dashboard-new-bill-btn">
+          <Link href="/billing" className="btn-gold shadow-sm" id="dashboard-new-bill-btn">
             <Zap size={16} /> New Bill
-          </a>
+          </Link>
         </div>
       </div>
 
@@ -294,42 +317,62 @@ export default function DashboardClient({
               <div>
                 <h2 className="section-title">Gold Rate (22K)</h2>
                 <p className="text-xs text-slate-500 font-medium">
-                  Authoritative market rate
+                  Authoritative DB rate log
                 </p>
               </div>
-              <span className="badge badge-success">Live</span>
+              <Link href="/gold-rates" className="badge badge-success hover:opacity-90">
+                Live
+              </Link>
             </div>
             <div className="mb-3">
               <p
                 className="text-3xl font-extrabold text-gold"
                 style={{ fontFamily: "var(--font-display)" }}
               >
-                ₹{rates.rate22K.toLocaleString("en-IN")}
+                {rates.rate22K > 0 ? `₹${rates.rate22K.toLocaleString("en-IN")}` : "Not set"}
               </p>
-              <p className="text-xs font-bold text-emerald-700 flex items-center gap-1 mt-0.5">
-                ▲ Active Today
+              <p
+                className={`text-xs font-bold flex items-center gap-1 mt-0.5 ${
+                  rates.rate22KChangePct < 0
+                    ? "text-red-600"
+                    : rates.rate22KChangePct > 0
+                      ? "text-emerald-700"
+                      : "text-slate-500"
+                }`}
+              >
+                {rates.rate22KChangePct > 0
+                  ? `▲ +${rates.rate22KChangePct.toFixed(2)}% vs previous update`
+                  : rates.rate22KChangePct < 0
+                    ? `▼ ${rates.rate22KChangePct.toFixed(2)}% vs previous update`
+                    : "• Unchanged from previous log"}
               </p>
             </div>
-            <ResponsiveContainer width="100%" height={110}>
-              <AreaChart data={goldData} margin={{ top: 0, right: 0, left: -20, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="gold-grad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#d97706" stopOpacity={0.25} />
-                    <stop offset="95%" stopColor="#d97706" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke="#f1f5f9" vertical={false} />
-                <XAxis dataKey="time" tick={{ fill: "#94a3b8", fontSize: 10 }} axisLine={false} tickLine={false} />
-                <Tooltip content={<CustomTooltip />} />
-                <Area type="monotone" dataKey="rate" name="rate" stroke="#d97706" strokeWidth={2} fill="url(#gold-grad)" dot={false} />
-              </AreaChart>
-            </ResponsiveContainer>
+            {goldData.length > 0 ? (
+              <ResponsiveContainer width="100%" height={110}>
+                <AreaChart data={goldData} margin={{ top: 0, right: 0, left: -20, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="gold-grad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#d97706" stopOpacity={0.25} />
+                      <stop offset="95%" stopColor="#d97706" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid stroke="#f1f5f9" vertical={false} />
+                  <XAxis dataKey="time" tick={{ fill: "#94a3b8", fontSize: 10 }} axisLine={false} tickLine={false} />
+                  <Tooltip content={<CustomTooltip />} />
+                  <Area type="monotone" dataKey="rate" name="rate" stroke="#d97706" strokeWidth={2} fill="url(#gold-grad)" dot={goldData.length <= 2} />
+                </AreaChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-[110px] flex items-center justify-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                No 22K rate history yet
+              </div>
+            )}
           </div>
           <div className="mt-3 grid grid-cols-3 gap-2 text-center">
             {[
-              ["24K", `₹${rates.rate24K.toLocaleString("en-IN")}`],
-              ["22K", `₹${rates.rate22K.toLocaleString("en-IN")}`],
-              ["18K", `₹${rates.rate18K.toLocaleString("en-IN")}`],
+              ["24K", rates.rate24K > 0 ? `₹${rates.rate24K.toLocaleString("en-IN")}` : "—"],
+              ["22K", rates.rate22K > 0 ? `₹${rates.rate22K.toLocaleString("en-IN")}` : "—"],
+              ["18K", rates.rate18K > 0 ? `₹${rates.rate18K.toLocaleString("en-IN")}` : "—"],
             ].map(([k, v]) => (
               <div key={k} className="rounded-xl py-2 px-1 border" style={{ background: "#fffbeb", borderColor: "#fde68a" }}>
                 <p className="text-xs font-bold text-amber-800">{v}</p>
@@ -349,12 +392,12 @@ export default function DashboardClient({
               <h2 className="section-title">Recent Transactions</h2>
               <p className="text-xs text-slate-500 font-medium">Latest invoices generated across counters</p>
             </div>
-            <a
+            <Link
               href="/invoices"
               className="text-xs font-bold text-amber-700 hover:text-amber-800 flex items-center gap-1"
             >
               View all →
-            </a>
+            </Link>
           </div>
           <div className="overflow-x-auto">
             {recentTransactions.length === 0 ? (
@@ -375,7 +418,11 @@ export default function DashboardClient({
                 </thead>
                 <tbody>
                   {recentTransactions.map((txn) => (
-                    <tr key={txn.id} className="cursor-pointer transition-colors">
+                    <tr
+                      key={txn.id}
+                      onClick={() => router.push("/invoices")}
+                      className="cursor-pointer transition-colors hover:bg-slate-50"
+                    >
                       <td>
                         <div>
                           <p className="font-bold text-xs text-amber-800">
@@ -411,7 +458,7 @@ export default function DashboardClient({
                           </span>
                         ) : (
                           <span className="badge badge-gold text-[11px] flex items-center gap-1 w-fit">
-                            <Clock size={12} /> Pending
+                            <Clock size={12} /> {txn.status.replace(/_/g, " ")}
                           </span>
                         )}
                       </td>
@@ -473,12 +520,12 @@ export default function DashboardClient({
                 ))
               )}
             </div>
-            <a
+            <Link
               href="/inventory"
               className="btn-outline w-full justify-center mt-4 text-xs font-bold border-red-200 text-red-700 hover:bg-red-50"
             >
               View All Stock
-            </a>
+            </Link>
           </div>
         </div>
       </div>

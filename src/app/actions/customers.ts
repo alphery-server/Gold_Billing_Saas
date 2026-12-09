@@ -98,7 +98,7 @@ export async function fetchCustomerHistoryAction(customerId: string) {
         },
       },
     });
-    if (!customer) return null;
+    if (!customer || customer.tenantId !== tenantId) return null;
 
     return {
       id: customer.id,

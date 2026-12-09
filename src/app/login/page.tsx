@@ -1,12 +1,14 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Gem, Eye, EyeOff, LogIn, Zap } from "lucide-react";
 
 export default function LoginPage() {
+  const router = useRouter();
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [form, setForm] = useState({ email: "admin@srilakshmi.in", password: "demo1234" });
+  const [form, setForm] = useState({ email: "", password: "" });
   const [error, setError] = useState("");
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -22,7 +24,8 @@ export default function LoginPage() {
       });
 
       if (res.ok) {
-        window.location.href = "/dashboard";
+        router.push("/dashboard");
+        router.refresh();
       } else {
         const data = await res.json().catch(() => ({}));
         setError(data.error || "Login failed");
@@ -130,12 +133,9 @@ export default function LoginPage() {
             </div>
 
             <div className="flex justify-end">
-              <a
-                href="/forgot-password"
-                className="text-xs font-semibold text-amber-700 hover:text-amber-800 transition-colors"
-              >
-                Forgot password?
-              </a>
+              <span className="text-[11px] font-medium text-slate-400">
+                Contact your showroom administrator to reset access
+              </span>
             </div>
 
             {error && (

@@ -11,7 +11,11 @@ export const metadata: Metadata = {
 export default async function ProductsPage() {
   const { tenantId } = await getActiveTenantContext();
 
-  const [dbProducts, dbCategories, dbPurities, dbMetals, dbRates] = await Promise.all([
+  const [tenant, dbProducts, dbCategories, dbPurities, dbMetals, dbRates] = await Promise.all([
+    prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { name: true },
+    }),
     prisma.product.findMany({
       where: { tenantId, isActive: true },
       include: {
@@ -45,13 +49,19 @@ export default async function ProductsPage() {
   ]);
 
   const rate22K = Number(dbRates.find((r) => r.purity?.name.includes("22"))?.ratePerGram ?? 6120);
+  const ratesByPurity: Record<string, number> = {};
+  for (const r of dbRates) {
+    if (ratesByPurity[r.purityId] === undefined) {
+      ratesByPurity[r.purityId] = Number(r.ratePerGram);
+    }
+  }
 
   const initialProducts: ProductItem[] = dbProducts.map((p) => {
     const qty = p.inventory.reduce((sum, inv) => sum + inv.quantity, 0);
-    const itemRate = dbRates.find((r) => r.purityId === p.purityId)?.ratePerGram ?? rate22K;
+    const itemRate = ratesByPurity[p.purityId] ?? rate22K;
     const netWeight = Number(p.netWeight);
     const makingRate = Number(p.makingChargeValue);
-    const approx = Math.round(netWeight * Number(itemRate) + netWeight * makingRate + Number(p.stoneChargeFixed));
+    const approx = Math.round(netWeight * itemRate + netWeight * makingRate + Number(p.stoneChargeFixed));
 
     return {
       id: p.id,
@@ -81,6 +91,8 @@ export default async function ProductsPage() {
       purities={dbPurities.map((p) => ({ id: p.id, name: p.name, fineness: Number(p.fineness) }))}
       metals={dbMetals}
       active22KRate={rate22K}
+      ratesByPurity={ratesByPurity}
+      storeName={tenant?.name || "Showroom"}
     />
   );
 }

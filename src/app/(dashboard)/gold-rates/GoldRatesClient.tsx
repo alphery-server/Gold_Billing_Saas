@@ -1,11 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
-import { TrendingUp, Plus, Clock, ArrowUp, ArrowDown, Scale, Check, X, ShieldCheck } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Plus, Clock, ArrowUp, ArrowDown, Scale, Check, Minus } from "lucide-react";
 import { updateGoldRatesAction } from "@/app/actions/gold-rates";
 import Modal from "@/components/Modal";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 
 export interface RateItem {
   purityId: string;
@@ -31,26 +31,32 @@ interface GoldRatesClientProps {
   availablePurities: { id: string; name: string; fineness: number; metalId: string }[];
 }
 
+function buildInitialInputs(
+  availablePurities: GoldRatesClientProps["availablePurities"],
+  currentRates: RateItem[]
+): Record<string, number> {
+  const initial: Record<string, number> = {};
+  for (const p of availablePurities) {
+    const existing = currentRates.find((r) => r.purityId === p.id);
+    initial[p.id] = existing ? existing.rate : 0;
+  }
+  return initial;
+}
+
 export default function GoldRatesClient({
   currentRates,
   history,
   availablePurities,
 }: GoldRatesClientProps) {
+  const router = useRouter();
   const [showModal, setShowModal] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
-  const mounted = useHasMounted();
 
-  // Rate inputs keyed by purityId
-  const [rateInputs, setRateInputs] = useState<Record<string, number>>(() => {
-    const initial: Record<string, number> = {};
-    for (const p of availablePurities) {
-      const existing = currentRates.find((r) => r.purityId === p.id);
-      initial[p.id] = existing ? existing.rate : Math.round(Number(p.fineness) * 6672);
-    }
-    return initial;
-  });
+  const [rateInputs, setRateInputs] = useState<Record<string, number>>(() =>
+    buildInitialInputs(availablePurities, currentRates)
+  );
 
   const handle24KChange = (val: number) => {
     const p24 = availablePurities.find((p) => p.name.includes("24"));
@@ -87,13 +93,12 @@ export default function GoldRatesClient({
     }
 
     setSuccessMsg("Gold rates updated and locked across all active billing counters!");
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("gold-rate-updated"));
-    }
+    notifyRealtimeUpdate("gold-rate");
+    router.refresh();
     setTimeout(() => {
       setSuccessMsg("");
       setShowModal(false);
-    }, 1500);
+    }, 1200);
   };
 
   return (
@@ -116,7 +121,10 @@ export default function GoldRatesClient({
         <button
           className="btn-gold"
           id="update-gold-rate-btn"
-          onClick={() => setShowModal(true)}
+          onClick={() => {
+            setRateInputs(buildInitialInputs(availablePurities, currentRates));
+            setShowModal(true);
+          }}
         >
           <Plus size={16} /> Update Daily Rates
         </button>
@@ -124,28 +132,43 @@ export default function GoldRatesClient({
 
       {/* Current Rates Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {currentRates.map((r, i) => (
-          <div
-            key={r.purity}
-            className={`stat-card animate-fade-up stagger-${i + 1}`}
-          >
-            <div className="flex items-center justify-between">
-              <span className="badge badge-gold">{r.purity}</span>
-              <span className="badge badge-success text-[11px] flex items-center gap-1">
-                <ArrowUp size={11} /> {r.pct}%
-              </span>
-            </div>
-            <p
-              className="text-2xl font-extrabold text-gold mt-2"
-              style={{ fontFamily: "var(--font-display)" }}
+        {currentRates.map((r, i) => {
+          const isUp = r.pct > 0;
+          const isDown = r.pct < 0;
+          return (
+            <div
+              key={r.purityId}
+              className={`stat-card animate-fade-up stagger-${i + 1}`}
             >
-              ₹{r.rate.toLocaleString("en-IN")}
-            </p>
-            <p className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>
-              per gram · Fineness: {(r.fineness * 1000).toFixed(0)}/1000
-            </p>
-          </div>
-        ))}
+              <div className="flex items-center justify-between">
+                <span className="badge badge-gold">{r.purity}</span>
+                <span
+                  className={`badge text-[11px] flex items-center gap-1 ${
+                    isDown ? "badge-danger" : isUp ? "badge-success" : ""
+                  }`}
+                >
+                  {isUp ? (
+                    <ArrowUp size={11} />
+                  ) : isDown ? (
+                    <ArrowDown size={11} />
+                  ) : (
+                    <Minus size={11} />
+                  )}
+                  {Math.abs(r.pct).toFixed(2)}%
+                </span>
+              </div>
+              <p
+                className="text-2xl font-extrabold text-gold mt-2"
+                style={{ fontFamily: "var(--font-display)" }}
+              >
+                {r.rate > 0 ? `₹${r.rate.toLocaleString("en-IN")}` : "Not set"}
+              </p>
+              <p className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>
+                per gram · Fineness: {(r.fineness * 1000).toFixed(0)}/1000
+              </p>
+            </div>
+          );
+        })}
       </div>
 
       {/* Rate History */}
@@ -178,9 +201,11 @@ export default function GoldRatesClient({
                     <td className="font-medium" style={{ color: "var(--text-primary)" }}>
                       {h.date}
                     </td>
-                    <td className="font-semibold text-gold">₹{h.rate24K.toLocaleString("en-IN")}</td>
+                    <td className="font-semibold text-gold">
+                      {h.rate24K > 0 ? `₹${h.rate24K.toLocaleString("en-IN")}` : "—"}
+                    </td>
                     <td className="font-semibold" style={{ color: "var(--text-secondary)" }}>
-                      ₹{h.rate22K.toLocaleString("en-IN")}
+                      {h.rate22K > 0 ? `₹${h.rate22K.toLocaleString("en-IN")}` : "—"}
                     </td>
                     <td style={{ color: "var(--text-secondary)" }}>{h.updatedBy}</td>
                     <td style={{ color: "var(--text-muted)" }}>{h.time}</td>
@@ -242,7 +267,7 @@ export default function GoldRatesClient({
                       <input
                         type="number"
                         required
-                        min="1000"
+                        min="1"
                         value={rateInputs[p.id] || ""}
                         onChange={(e) => {
                           const val = parseFloat(e.target.value) || 0;

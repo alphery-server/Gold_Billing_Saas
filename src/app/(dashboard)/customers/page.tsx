@@ -16,45 +16,71 @@ export default async function CustomersPage() {
   let initialCustomers: CustomerData[] = [];
 
   if (tenantId) {
-    const dbCustomers = await prisma.customer.findMany({
-      where: { tenantId },
-      include: {
-        sales: {
-          select: {
-            id: true,
-            invoiceNumber: true,
-            netAmount: true,
-            amountPaid: true,
-            amountDue: true,
-            createdAt: true,
+    const [dbCustomers, oldGoldTotals, activeRepairCounts] = await Promise.all([
+      prisma.customer.findMany({
+        where: { tenantId },
+        include: {
+          sales: {
+            select: {
+              id: true,
+              invoiceNumber: true,
+              netAmount: true,
+              amountPaid: true,
+              amountDue: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: "desc" },
           },
-          orderBy: { createdAt: "desc" },
-        },
-        orders: {
-          select: {
-            id: true,
-            orderNumber: true,
-            estimatedAmount: true,
-            advancePaid: true,
-            balanceDue: true,
-            status: true,
-            createdAt: true,
+          orders: {
+            select: {
+              id: true,
+              orderNumber: true,
+              estimatedAmount: true,
+              advancePaid: true,
+              balanceDue: true,
+              status: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: "desc" },
           },
-          orderBy: { createdAt: "desc" },
-        },
-        advances: {
-          select: {
-            id: true,
-            amount: true,
-            method: true,
-            isAdjusted: true,
-            createdAt: true,
+          advances: {
+            select: {
+              id: true,
+              amount: true,
+              method: true,
+              isAdjusted: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: "desc" },
           },
-          orderBy: { createdAt: "desc" },
         },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.oldGoldTransaction.groupBy({
+        by: ["customerId"],
+        where: { tenantId, customerId: { not: null } },
+        _sum: { valuationAmount: true },
+      }),
+      prisma.repairTicket.groupBy({
+        by: ["customerId"],
+        where: { tenantId, customerId: { not: null }, status: { not: "DELIVERED" } },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const oldGoldMap = new Map<string, number>();
+    for (const og of oldGoldTotals) {
+      if (og.customerId) {
+        oldGoldMap.set(og.customerId, Number(og._sum.valuationAmount ?? 0));
+      }
+    }
+
+    const repairsMap = new Map<string, number>();
+    for (const rep of activeRepairCounts) {
+      if (rep.customerId) {
+        repairsMap.set(rep.customerId, rep._count._all);
+      }
+    }
 
     initialCustomers = dbCustomers.map((c) => {
       const totalPurchases = c.sales.length;
@@ -100,7 +126,7 @@ export default async function CustomersPage() {
         name: c.name,
         phone: c.phone,
         email: c.email ?? "",
-        city: c.city ?? "Chennai",
+        city: c.city ?? "",
         gstin: c.gstin ?? "",
         panNumber: c.panNumber ?? "",
         dob: c.dob ? format(c.dob, "dd MMM yyyy") : "",
@@ -111,9 +137,9 @@ export default async function CustomersPage() {
         advanceBalance,
         lifetimeValue,
         lastVisit,
-        oldGoldValue: 0,
+        oldGoldValue: Math.round(oldGoldMap.get(c.id) ?? 0),
         ordersActive: c.orders.filter((o) => o.status === "IN_PROGRESS" || o.status === "PENDING").length,
-        repairsActive: 0,
+        repairsActive: repairsMap.get(c.id) ?? 0,
         isActive: c.isActive,
         transactions: txns,
       };

@@ -1,13 +1,14 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import {
-  Settings, Building2, ShieldCheck, Scale, Users,
-  Printer, CreditCard, Save, Check, CheckCircle2, AlertCircle,
-  HelpCircle, Sliders, Lock, Sparkles, Plus, Trash2,
-  FileText, Smartphone, HardDrive, Bell
+  Building2, ShieldCheck, Scale, Users,
+  Printer, CreditCard, Save, Check,
+  Lock
 } from "lucide-react";
 import { updateStoreSettingsAction } from "@/app/actions/settings";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 
 type SettingsTab = "STORE" | "COMPLIANCE" | "PRICING" | "RBAC" | "HARDWARE" | "SUBSCRIPTION";
 
@@ -33,6 +34,26 @@ interface SettingsClientProps {
     enforceHuid: boolean;
     allowNegativeStock: boolean;
   };
+  hardwareSetting: {
+    invoiceType: string;
+    printShopLogo: boolean;
+    printHuidQrCode: boolean;
+    scaleConnected: boolean;
+    scaleComPort: string;
+    scaleBaudRate: number;
+    termsFooter: string;
+  };
+  subscription: {
+    planName: string;
+    billingCycle: string;
+    price: number;
+    status: string;
+    maxBranches: number;
+    maxUsers: number;
+    maxInvoices: number;
+    expiresAt: string | null;
+  } | null;
+  branchesCount: number;
   purities: {
     id: string;
     name: string;
@@ -51,9 +72,13 @@ interface SettingsClientProps {
 export default function SettingsClient({
   tenant,
   storeSetting,
+  hardwareSetting,
+  subscription,
+  branchesCount,
   purities,
   users,
 }: SettingsClientProps) {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<SettingsTab>("STORE");
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -61,15 +86,15 @@ export default function SettingsClient({
 
   // Store profile state
   const [storeForm, setStoreForm] = useState({
-    storeName: tenant.name || "Sri Lakshmi Jewellers",
-    tradeLegalName: storeSetting.tradeLegalName || "Sri Lakshmi Jewellery Works Pvt Ltd",
-    gstin: tenant.gstin || "33AAAAA0000A1Z5",
-    pan: tenant.panNumber || "AAAAA0000A",
-    bisLicense: storeSetting.bisLicenseNumber || "HM/TN/2024/9876",
-    ahcName: storeSetting.ahcCenterName || "Chennai Assaying & Hallmarking Centre (AHC-042)",
-    phone: tenant.phone || "+91 98765 43210",
-    email: tenant.email || "contact@srilakshmijewellers.com",
-    address: tenant.address || "142, Car Street, Coimbatore, Tamil Nadu - 641001",
+    storeName: tenant.name || "",
+    tradeLegalName: storeSetting.tradeLegalName || "",
+    gstin: tenant.gstin || "",
+    pan: tenant.panNumber || "",
+    bisLicense: storeSetting.bisLicenseNumber || "",
+    ahcName: storeSetting.ahcCenterName || "",
+    phone: tenant.phone || "",
+    email: tenant.email || "",
+    address: tenant.address || "",
     invoicePrefix: storeSetting.invoicePrefix || "INV-2026-",
     estimatePrefix: storeSetting.estimatePrefix || "EST-2026-",
   });
@@ -84,15 +109,34 @@ export default function SettingsClient({
   });
 
   // Hardware state
-  const [hardwareForm, setHardwareForm] = useState({
-    invoiceType: "THERMAL_3INCH",
-    printShopLogo: true,
-    printHuidQrCode: true,
-    scaleConnected: true,
-    scaleComPort: "COM3",
-    scaleBaudRate: 9600,
-    termsFooter: "Gold ornaments sold are subject to standard hallmarking terms. Goods once sold cannot be returned without invoice.",
-  });
+  const [hardwareForm, setHardwareForm] = useState(hardwareSetting);
+
+  const settingsPropSig = JSON.stringify({ tenant, storeSetting, hardwareSetting });
+  const [prevSettingsPropSig, setPrevSettingsPropSig] = useState(settingsPropSig);
+  if (prevSettingsPropSig !== settingsPropSig) {
+    setPrevSettingsPropSig(settingsPropSig);
+    setStoreForm({
+      storeName: tenant.name || "",
+      tradeLegalName: storeSetting.tradeLegalName || "",
+      gstin: tenant.gstin || "",
+      pan: tenant.panNumber || "",
+      bisLicense: storeSetting.bisLicenseNumber || "",
+      ahcName: storeSetting.ahcCenterName || "",
+      phone: tenant.phone || "",
+      email: tenant.email || "",
+      address: tenant.address || "",
+      invoicePrefix: storeSetting.invoicePrefix || "INV-2026-",
+      estimatePrefix: storeSetting.estimatePrefix || "EST-2026-",
+    });
+    setComplianceForm({
+      goldGstPct: storeSetting.goldGstPercent,
+      makingChargeGstPct: storeSetting.makingGstPercent,
+      cashPanThreshold: storeSetting.cashPanLimit,
+      enforceHuid: storeSetting.enforceHuid,
+      allowNegativeStock: storeSetting.allowNegativeStock,
+    });
+    setHardwareForm(hardwareSetting);
+  }
 
   const handleSave = async () => {
     setIsSaving(true);
@@ -114,6 +158,7 @@ export default function SettingsClient({
       cashPanLimit: complianceForm.cashPanThreshold,
       enforceHuid: complianceForm.enforceHuid,
       allowNegativeStock: complianceForm.allowNegativeStock,
+      hardware: hardwareForm,
     });
 
     setIsSaving(false);
@@ -124,6 +169,8 @@ export default function SettingsClient({
     }
 
     setSaveSuccess(true);
+    notifyRealtimeUpdate("settings");
+    router.refresh();
     setTimeout(() => {
       setSaveSuccess(false);
     }, 2500);
@@ -614,26 +661,41 @@ export default function SettingsClient({
       {activeTab === "SUBSCRIPTION" && (
         <div className="card p-5 rounded-xl border space-y-4 bg-white">
           <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
-            <CreditCard size={16} className="text-amber-600" /> JewelBill Enterprise SaaS Subscription
+            <CreditCard size={16} className="text-amber-600" /> Live Subscription & Tenant Quotas
           </h3>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             <div className="p-4 rounded-xl border bg-amber-50/50 border-amber-200">
               <span className="text-slate-500 font-semibold block">Active Plan</span>
-              <span className="text-lg font-bold text-amber-950 mt-1 block">Enterprise Multi-Branch</span>
-              <span className="text-emerald-700 font-bold block mt-1">Status: Active & Verified</span>
+              <span className="text-lg font-bold text-amber-950 mt-1 block">
+                {subscription ? `${subscription.planName} (${subscription.billingCycle})` : "Standard Showroom Plan"}
+              </span>
+              <span className="text-emerald-700 font-bold block mt-1">
+                Status: {subscription?.status ?? "ACTIVE"}
+                {subscription && subscription.price > 0 ? ` • ₹${subscription.price.toLocaleString("en-IN")}/${subscription.billingCycle.toLowerCase()}` : ""}
+              </span>
             </div>
 
             <div className="p-4 rounded-xl border bg-slate-50 border-slate-200">
-              <span className="text-slate-500 font-semibold block">Branch Allocation</span>
-              <span className="text-lg font-bold text-slate-900 mt-1 block">Unlimited Branches</span>
-              <span className="text-slate-400 block mt-1">All Showroom Counters Connected</span>
+              <span className="text-slate-500 font-semibold block">Branches & Team Utilization</span>
+              <span className="text-lg font-bold text-slate-900 mt-1 block">
+                {branchesCount} / {subscription?.maxBranches ?? "∞"} Branches
+              </span>
+              <span className="text-slate-500 block mt-1">
+                {users.length} / {subscription?.maxUsers ?? "∞"} Staff Accounts Provisioned
+              </span>
             </div>
 
             <div className="p-4 rounded-xl border bg-slate-50 border-slate-200">
-              <span className="text-slate-500 font-semibold block">Cloud Ledger Storage</span>
-              <span className="text-lg font-bold text-slate-900 mt-1 block">Immutable S3 Archive</span>
-              <span className="text-emerald-700 font-bold block mt-1">Daily Automated PostgreSQL Backup</span>
+              <span className="text-slate-500 font-semibold block">Monthly Invoice Allowance</span>
+              <span className="text-lg font-bold text-slate-900 mt-1 block">
+                {subscription ? `${subscription.maxInvoices.toLocaleString("en-IN")} bills/mo` : "Active Database Storage"}
+              </span>
+              <span className="text-emerald-700 font-bold block mt-1">
+                {subscription?.expiresAt
+                  ? `Renews ${new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(subscription.expiresAt))}`
+                  : "Managed PostgreSQL + Prisma Ledger"}
+              </span>
             </div>
           </div>
         </div>

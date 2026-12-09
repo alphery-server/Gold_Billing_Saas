@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 };
 
 export default async function ReturnsPage() {
-  const { tenantId } = await getActiveTenantContext();
+  const { session, tenantId } = await getActiveTenantContext();
 
   let initialReturns: ReturnRecord[] = [];
 
@@ -20,7 +20,10 @@ export default async function ReturnsPage() {
       where: { tenantId },
       include: {
         sale: {
-          include: { customer: true },
+          include: {
+            customer: true,
+            createdBy: { select: { name: true } },
+          },
         },
         items: {
           include: {
@@ -40,6 +43,11 @@ export default async function ReturnsPage() {
     initialReturns = dbReturns.map((r) => {
       const firstItem = r.items[0]?.saleItem;
       const product = firstItem?.product;
+      const totalReturnedWeight = r.items.reduce(
+        (sum, ri) => sum + Number(ri.saleItem?.grossWeight ?? 0) * Math.max(1, ri.quantity || 1),
+        0
+      );
+      const baseName = firstItem?.productName || product?.name || "Jewellery Article";
 
       return {
         id: r.id,
@@ -49,21 +57,21 @@ export default async function ReturnsPage() {
         originalInvoice: r.sale.invoiceNumber,
         customer: r.sale.customer?.name || "Walk-in Customer",
         phone: r.sale.customer?.phone || "—",
-        returnedItem: product?.name || "Jewellery Article",
-        returnedSku: product?.sku || "SKU",
-        returnedWeight: product ? Number(product.grossWeight) : 0,
-        returnedPurity: product?.purity?.name ?? "22K",
+        returnedItem: r.items.length > 1 ? `${baseName} (+${r.items.length - 1} more)` : baseName,
+        returnedSku: firstItem?.barcode || product?.sku || "—",
+        returnedWeight: Math.round(totalReturnedWeight * 1000) / 1000,
+        returnedPurity: firstItem?.purityName || product?.purity?.name || "22K",
         refundAmount: Number(r.refundAmount),
         refundMethod: r.refundMethod || "CREDIT_NOTE",
         newItem: "",
         newItemValue: 0,
         differenceAmount: -Number(r.refundAmount),
         inspectionNotes: r.reason || "Returned in good condition",
-        approvedBy: "Manager",
+        approvedBy: r.sale.createdBy?.name || "Showroom Staff",
         status: "COMPLETED",
       };
     });
   }
 
-  return <ReturnsClient initialReturns={initialReturns} />;
+  return <ReturnsClient initialReturns={initialReturns} currentUserName={session.name || "Showroom Staff"} />;
 }

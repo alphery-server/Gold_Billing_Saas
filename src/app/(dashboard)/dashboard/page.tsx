@@ -16,6 +16,11 @@ export default async function DashboardPage() {
   const todayEnd = new Date();
   todayEnd.setHours(23, 59, 59, 999);
 
+  const yesterdayStart = new Date(todayStart);
+  yesterdayStart.setDate(yesterdayStart.getDate() - 1);
+  const yesterdayEnd = new Date(todayStart);
+  yesterdayEnd.setMilliseconds(-1);
+
   const monthStart = new Date();
   monthStart.setDate(1);
   monthStart.setHours(0, 0, 0, 0);
@@ -27,6 +32,7 @@ export default async function DashboardPage() {
   const [
     tenant,
     todaySales,
+    yesterdaySales,
     monthSales,
     monthAdvances,
     customers,
@@ -48,6 +54,13 @@ export default async function DashboardPage() {
       include: {
         items: true,
       },
+    }),
+    prisma.sale.findMany({
+      where: {
+        tenantId,
+        invoiceDate: { gte: yesterdayStart, lte: yesterdayEnd },
+      },
+      select: { netAmount: true },
     }),
     prisma.sale.findMany({
       where: {
@@ -85,6 +98,7 @@ export default async function DashboardPage() {
       where: { tenantId },
       include: { purity: true },
       orderBy: { effectiveAt: "desc" },
+      take: 60,
     }),
     prisma.sale.findMany({
       where: { tenantId, invoiceDate: { gte: sevenDaysAgo } },
@@ -106,16 +120,37 @@ export default async function DashboardPage() {
     }),
   ]);
 
-  // Rates
-  const rate22K = Number(dbRates.find((r) => r.purity?.name.includes("22"))?.ratePerGram ?? 6120);
-  const rate24K = Number(dbRates.find((r) => r.purity?.name.includes("24"))?.ratePerGram ?? 6672);
-  const rate18K = Number(dbRates.find((r) => r.purity?.name.includes("18"))?.ratePerGram ?? 5004);
+  const rates22K = dbRates.filter((r) => r.purity?.name.includes("22"));
+  const rate22K = rates22K[0] ? Number(rates22K[0].ratePerGram) : 0;
+  const prevRate22K = rates22K[1] ? Number(rates22K[1].ratePerGram) : null;
+  const rate22KChangePct =
+    prevRate22K && prevRate22K > 0 && rate22K > 0
+      ? Math.round(((rate22K - prevRate22K) / prevRate22K) * 10000) / 100
+      : 0;
+
+  const rate24K = Number(dbRates.find((r) => r.purity?.name.includes("24"))?.ratePerGram ?? 0);
+  const rate18K = Number(dbRates.find((r) => r.purity?.name.includes("18"))?.ratePerGram ?? 0);
+
+  const rateHistory = rates22K
+    .slice(0, 10)
+    .reverse()
+    .map((r) => ({
+      time: new Intl.DateTimeFormat("en-IN", {
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      }).format(new Date(r.effectiveAt)),
+      rate: Number(r.ratePerGram),
+    }));
 
   // Today's Sales KPI
   const todayTotalSales = todaySales.reduce((sum, s) => sum + Number(s.netAmount), 0);
+  const yesterdayTotalSales = yesterdaySales.reduce((sum, s) => sum + Number(s.netAmount), 0);
   const todayInvoicesCount = todaySales.length;
   const todayGoldGrams = todaySales.reduce(
-    (sum, s) => sum + s.items.reduce((iSum, item) => iSum + Number(item.grossWeight), 0),
+    (sum, s) => sum + s.items.reduce((iSum, item) => iSum + Number(item.grossWeight) * item.quantity, 0),
     0
   );
 
@@ -140,8 +175,10 @@ export default async function DashboardPage() {
   for (const p of products) {
     const qty = p.inventory.reduce((sum, inv) => sum + inv.quantity, 0);
     totalStockPieces += qty;
-    const itemRate = dbRates.find((r) => r.purityId === p.purityId)?.ratePerGram ?? rate22K;
-    const itemValuation = Number(p.netWeight) * Number(itemRate) + Number(p.stoneChargeFixed);
+    const itemRate = Number(
+      dbRates.find((r) => r.purityId === p.purityId)?.ratePerGram ?? rate22K
+    );
+    const itemValuation = Number(p.netWeight) * itemRate + Number(p.stoneChargeFixed);
     totalStockValue += itemValuation * qty;
   }
 
@@ -211,13 +248,17 @@ export default async function DashboardPage() {
     };
   });
 
+  const activeBranch =
+    tenant?.branches.find((b) => b.isDefault) ?? tenant?.branches[0];
+
   return (
     <DashboardClient
       userName={session.name || "Owner"}
-      storeName={tenant?.name || "Sri Lakshmi Jewellers"}
-      branchName={tenant?.branches[0]?.name || "Main Showroom"}
+      storeName={tenant?.name || "Showroom"}
+      branchName={activeBranch?.name || "Main Showroom"}
       kpis={{
         todaySales: todayTotalSales,
+        yesterdaySales: yesterdayTotalSales,
         todayInvoices: todayInvoicesCount,
         todayGoldGrams: Math.round(todayGoldGrams * 1000) / 1000,
         outstandingDues: totalOutstanding,
@@ -230,7 +271,9 @@ export default async function DashboardPage() {
         rate24K,
         rate22K,
         rate18K,
+        rate22KChangePct,
       }}
+      rateHistory={rateHistory}
       recentTransactions={formattedRecentTransactions}
       monthlySnapshot={{
         totalCustomers: totalCustomersCount,

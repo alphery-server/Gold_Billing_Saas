@@ -1,4 +1,4 @@
-import { Prisma, SaleStatus, InvTxnType, PaymentMethod } from "@prisma/client";
+import { SaleStatus, InvTxnType } from "@prisma/client";
 import prisma from "../../lib/prisma.ts";
 import { recordInventoryMovement } from "../inventory/ledger.ts";
 import { postJournalEntry } from "../accounting/journal.ts";
@@ -110,19 +110,26 @@ export async function processSaleReturn(input: ProcessSaleReturnInput) {
     const revenueAcc = accounts.find((a) => a.code === "4010");
     const cashAcc = accounts.find((a) => a.code === "1010");
     const bankAcc = accounts.find((a) => a.code === "1020");
+    const upiAcc = accounts.find((a) => a.code === "1025");
+    const creditNoteAcc = accounts.find((a) => a.code === "2020");
 
     if (revenueAcc && refundAmount > 0) {
-      const assetAcc = refundMethod === "CASH" ? cashAcc : bankAcc;
-      if (assetAcc) {
+      const targetAcc =
+        refundMethod === "CASH"
+          ? cashAcc
+          : refundMethod === "CREDIT_NOTE"
+            ? (creditNoteAcc ?? bankAcc)
+            : (upiAcc ?? bankAcc);
+      if (targetAcc) {
         await postJournalEntry(
           {
             tenantId,
-            description: `Sales Return Refund - Invoice ${sale.invoiceNumber}`,
+            description: `Sales Return ${refundMethod === "CREDIT_NOTE" ? "Credit Note" : "Refund"} - Invoice ${sale.invoiceNumber}`,
             referenceId: saleReturn.id,
             referenceType: "REFUND",
             lines: [
               { accountId: revenueAcc.id, debit: refundAmount, credit: 0 },
-              { accountId: assetAcc.id, debit: 0, credit: refundAmount },
+              { accountId: targetAcc.id, debit: 0, credit: refundAmount },
             ],
           },
           tx

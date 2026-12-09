@@ -1,16 +1,18 @@
 "use client";
 
 import { useState, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import {
-  Plus, Search, ChevronDown, X, Check, Eye,
-  Scale, IndianRupee, ArrowUpRight, ArrowDownRight,
-  FileText, User, ShieldCheck, AlertTriangle,
-  CheckCircle2, Clock, Package, Gem, Percent, AlertCircle,
+  Plus, Search, ChevronDown, X, Check,
+  Scale, IndianRupee,
+  AlertTriangle,
+  CheckCircle2, Clock, Gem, AlertCircle,
 } from "lucide-react";
 import { recordOldGoldAction } from "@/app/actions/old-gold";
 import { OldGoldType } from "@prisma/client";
 import Modal from "@/components/Modal";
 import SlideOver from "@/components/SlideOver";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -61,13 +63,19 @@ const STATUS_CONFIG: Record<OldGoldStatus, { label: string; icon: React.ReactNod
 export default function OldGoldClient({
   initialRecords = [],
   customers = [],
-  currentBuyingRate24K = 6120,
+  currentBuyingRate24K = 0,
 }: {
   initialRecords?: OldGoldRecord[];
   customers?: CustomerOption[];
   currentBuyingRate24K?: number;
 }) {
+  const router = useRouter();
+  const [prevInitial, setPrevInitial] = useState(initialRecords);
   const [records, setRecords] = useState<OldGoldRecord[]>(initialRecords);
+  if (prevInitial !== initialRecords) {
+    setPrevInitial(initialRecords);
+    setRecords(initialRecords);
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<OldGoldType | "ALL">("ALL");
   const [statusFilter, setStatusFilter] = useState<OldGoldStatus | "ALL">("ALL");
@@ -94,6 +102,8 @@ export default function OldGoldClient({
 
   const handleRecordCreated = (newR: OldGoldRecord) => {
     setRecords((prev) => [newR, ...prev]);
+    notifyRealtimeUpdate("old-gold");
+    router.refresh();
   };
 
   return (
@@ -403,9 +413,10 @@ function NewOldGoldModal({
       if (!res.success) {
         setErrorMsg(res.error || "Failed to record old gold transaction.");
       } else {
+        const now = new Date();
         const newRecord: OldGoldRecord = {
           id: res.transactionId!,
-          date: "Today",
+          date: now.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
           type: txnType,
           customerId,
           customer: customerName || "Customer",
@@ -419,8 +430,8 @@ function NewOldGoldModal({
           buyingRate: parseFloat(buyingRate) || defaultRate24K,
           valuationAmount: res.valuationAmount || valuation,
           linkedInvoice: "",
-          status: "APPROVED",
-          approvedBy: "Manager",
+          status: txnType === OldGoldType.EXCHANGE ? "APPROVED" : "SETTLED",
+          approvedBy: "Appraiser",
           notes,
         };
         onSuccess(newRecord);

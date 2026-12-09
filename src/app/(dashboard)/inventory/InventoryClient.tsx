@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import {
   Boxes,
   Search,
-  Filter,
   Plus,
   ArrowUpRight,
   ArrowDownRight,
@@ -33,9 +33,10 @@ import {
   Flame,
   BarChart3,
 } from "lucide-react";
-import { recordStockAdjustmentAction } from "@/app/actions/inventory";
+import { recordStockAdjustmentAction, verifyStockLedgerIntegrityAction } from "@/app/actions/inventory";
 import Modal from "@/components/Modal";
 import SlideOver from "@/components/SlideOver";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -119,166 +120,13 @@ export interface StockAdjustmentRecord {
   status: "APPROVED" | "PENDING" | "REJECTED";
 }
 
-// ─── Mock Data ────────────────────────────────────────────────────────────────
-
-const INVENTORY_DATA: InventoryItem[] = [
-  {
-    id: "inv-001", sku: "NK-22K-001", name: "22K Gold Necklace (Classic Lakshmi)",
-    barcode: "8901234567001", huid: "HUID-A1B2C3", category: "Necklace", metal: "Gold",
-    purity: "22K", fineness: 0.9166, grossWeight: 18.50, stoneWeight: 0.00,
-    netWeight: 18.50, quantity: 4, status: "IN_STOCK", branch: "Main Branch",
-    purchaseCost: 108200, currentValue: 142800, lastMovement: "2 hrs ago",
-  },
-  {
-    id: "inv-002", sku: "RG-18K-001", name: "18K Diamond Solitaire Ring",
-    barcode: "8901234567002", huid: "HUID-D4E5F6", category: "Ring", metal: "Gold",
-    purity: "18K", fineness: 0.7500, grossWeight: 4.20, stoneWeight: 0.35,
-    netWeight: 3.85, quantity: 2, status: "IN_STOCK", branch: "Main Branch",
-    purchaseCost: 62400, currentValue: 87450, lastMovement: "5 hrs ago",
-  },
-  {
-    id: "inv-003", sku: "BG-22K-001", name: "22K Gold Bangles (Pair, Floral)",
-    barcode: "8901234567003", huid: "HUID-G7H8I9", category: "Bangle", metal: "Gold",
-    purity: "22K", fineness: 0.9166, grossWeight: 32.80, stoneWeight: 0.00,
-    netWeight: 32.80, quantity: 6, status: "IN_STOCK", branch: "Main Branch",
-    purchaseCost: 186000, currentValue: 245600, lastMovement: "1 day ago",
-  },
-  {
-    id: "inv-004", sku: "ER-22K-001", name: "22K Gold Jhumka Earrings",
-    barcode: "8901234567004", huid: "HUID-J1K2L3", category: "Earring", metal: "Gold",
-    purity: "22K", fineness: 0.9166, grossWeight: 8.60, stoneWeight: 0.40,
-    netWeight: 8.20, quantity: 3, status: "IN_STOCK", branch: "Main Branch",
-    purchaseCost: 48200, currentValue: 68200, lastMovement: "3 hrs ago",
-  },
-  {
-    id: "inv-005", sku: "CH-22K-001", name: "22K Gold Chain (18 inch, Rope)",
-    barcode: "8901234567005", huid: "HUID-M4N5O6", category: "Chain", metal: "Gold",
-    purity: "22K", fineness: 0.9166, grossWeight: 9.20, stoneWeight: 0.00,
-    netWeight: 9.20, quantity: 2, status: "IN_STOCK", branch: "Main Branch",
-    purchaseCost: 54000, currentValue: 72400, lastMovement: "6 hrs ago",
-  },
-  {
-    id: "inv-006", sku: "PD-22K-001", name: "22K Gold Pendant (Om Design)",
-    barcode: "8901234567006", huid: "HUID-P7Q8R9", category: "Pendant", metal: "Gold",
-    purity: "22K", fineness: 0.9166, grossWeight: 5.40, stoneWeight: 0.00,
-    netWeight: 5.40, quantity: 8, status: "IN_STOCK", branch: "Main Branch",
-    purchaseCost: 31200, currentValue: 42000, lastMovement: "1 day ago",
-  },
-  {
-    id: "inv-007", sku: "NK-22K-002", name: "22K Gold Temple Necklace Set",
-    barcode: "8901234567007", huid: "", category: "Necklace", metal: "Gold",
-    purity: "22K", fineness: 0.9166, grossWeight: 45.80, stoneWeight: 2.10,
-    netWeight: 43.70, quantity: 1, status: "WITH_KARIGAR", branch: "Main Branch",
-    purchaseCost: 268000, currentValue: 348000, lastMovement: "4 days ago",
-  },
-  {
-    id: "inv-008", sku: "BG-22K-002", name: "22K Gold Kada Bangles (Heavy)",
-    barcode: "8901234567008", huid: "HUID-S1T2U3", category: "Bangle", metal: "Gold",
-    purity: "22K", fineness: 0.9166, grossWeight: 52.40, stoneWeight: 0.00,
-    netWeight: 52.40, quantity: 1, status: "IN_HALLMARKING", branch: "Main Branch",
-    purchaseCost: 312000, currentValue: 412000, lastMovement: "2 days ago",
-  },
-  {
-    id: "inv-009", sku: "RG-22K-001", name: "22K Gold Engagement Ring",
-    barcode: "8901234567009", huid: "HUID-V4W5X6", category: "Ring", metal: "Gold",
-    purity: "22K", fineness: 0.9166, grossWeight: 6.80, stoneWeight: 0.00,
-    netWeight: 6.80, quantity: 1, status: "RESERVED", branch: "Main Branch",
-    purchaseCost: 39800, currentValue: 54000, lastMovement: "1 hr ago",
-  },
-  {
-    id: "inv-010", sku: "CH-AG-001", name: "92.5 Silver Anklet Chain (Pair)",
-    barcode: "8901234567010", huid: "", category: "Chain", metal: "Silver",
-    purity: "92.5", fineness: 0.9250, grossWeight: 28.60, stoneWeight: 0.00,
-    netWeight: 28.60, quantity: 5, status: "IN_STOCK", branch: "Main Branch",
-    purchaseCost: 3200, currentValue: 4800, lastMovement: "3 days ago",
-  },
-  {
-    id: "inv-011", sku: "NK-22K-003", name: "22K Gold Choker (Bridal)",
-    barcode: "8901234567011", huid: "HUID-Y7Z8A1", category: "Necklace", metal: "Gold",
-    purity: "22K", fineness: 0.9166, grossWeight: 62.30, stoneWeight: 4.50,
-    netWeight: 57.80, quantity: 1, status: "IN_REPAIR", branch: "Main Branch",
-    purchaseCost: 348000, currentValue: 468000, lastMovement: "5 days ago",
-  },
-  {
-    id: "inv-012", sku: "ER-18K-001", name: "18K Gold Diamond Studs",
-    barcode: "8901234567012", huid: "HUID-B2C3D4", category: "Earring", metal: "Gold",
-    purity: "18K", fineness: 0.7500, grossWeight: 2.80, stoneWeight: 0.50,
-    netWeight: 2.30, quantity: 4, status: "IN_STOCK", branch: "Main Branch",
-    purchaseCost: 28400, currentValue: 42000, lastMovement: "12 hrs ago",
-  },
-];
-
-const MOVEMENTS: StockMovement[] = [
-  {
-    id: "txn-001", date: "26 Sep 2026", time: "14:22", type: "SALE_OUT",
-    sku: "NK-22K-001", productName: "22K Gold Necklace (Classic Lakshmi)",
-    quantityChange: -1, weightChange: -18.50, reference: "INV-2026-001",
-    referenceType: "SALE", notes: "Sold to Priya Sharma", user: "Admin", branch: "Main Branch",
-  },
-  {
-    id: "txn-002", date: "26 Sep 2026", time: "12:15", type: "PURCHASE_IN",
-    sku: "ER-22K-001", productName: "22K Gold Jhumka Earrings",
-    quantityChange: +5, weightChange: +43.00, reference: "PUR-2026-042",
-    referenceType: "PURCHASE", notes: "Supplier: Kalyan Gold Pvt Ltd", user: "Admin", branch: "Main Branch",
-  },
-  {
-    id: "txn-003", date: "25 Sep 2026", time: "16:45", type: "SALE_RETURN_IN",
-    sku: "CH-22K-001", productName: "22K Gold Chain (18 inch, Rope)",
-    quantityChange: +1, weightChange: +9.20, reference: "RET-2026-003",
-    referenceType: "RETURN", notes: "Customer return — sizing issue", user: "Admin", branch: "Main Branch",
-  },
-  {
-    id: "txn-004", date: "25 Sep 2026", time: "11:30", type: "ADJUSTMENT_OUT",
-    sku: "PD-22K-001", productName: "22K Gold Pendant (Om Design)",
-    quantityChange: -1, weightChange: -5.40, reference: "ADJ-2026-007",
-    referenceType: "ADJUSTMENT", notes: "Damaged during display — sent for melting", user: "Admin", branch: "Main Branch",
-  },
-  {
-    id: "txn-005", date: "24 Sep 2026", time: "10:00", type: "TRANSFER_OUT",
-    sku: "BG-22K-001", productName: "22K Gold Bangles (Pair, Floral)",
-    quantityChange: -2, weightChange: -65.60, reference: "TRF-2026-001",
-    referenceType: "TRANSFER", notes: "Transferred to T. Nagar Branch", user: "Admin", branch: "Main Branch",
-  },
-  {
-    id: "txn-006", date: "24 Sep 2026", time: "09:00", type: "OPENING_STOCK",
-    sku: "NK-22K-003", productName: "22K Gold Choker (Bridal)",
-    quantityChange: +1, weightChange: +62.30, reference: "OPEN-2026",
-    referenceType: "OPENING", notes: "Opening stock entry", user: "System", branch: "Main Branch",
-  },
-  {
-    id: "txn-007", date: "23 Sep 2026", time: "15:30", type: "KARIGAR_ISSUE",
-    sku: "NK-22K-002", productName: "22K Gold Temple Necklace Set",
-    quantityChange: -1, weightChange: -45.80, reference: "JW-2026-012",
-    referenceType: "JOB_WORK", notes: "Issued to Karigar Ramu — stone setting", user: "Admin", branch: "Main Branch",
-  },
-  {
-    id: "txn-008", date: "22 Sep 2026", time: "17:00", type: "HALLMARK_SEND",
-    sku: "BG-22K-002", productName: "22K Gold Kada Bangles (Heavy)",
-    quantityChange: -1, weightChange: -52.40, reference: "HM-2026-005",
-    referenceType: "HALLMARK", notes: "Sent to BIS Hallmarking Centre, Anna Nagar", user: "Admin", branch: "Main Branch",
-  },
-];
-
-const ADJUSTMENTS: StockAdjustmentRecord[] = [
-  {
-    id: "adj-001", date: "25 Sep 2026", sku: "PD-22K-001",
-    productName: "22K Gold Pendant (Om Design)", reason: "Damaged — display accident",
-    qtyBefore: 9, qtyAfter: 8, change: -1, notes: "Pendant clasp broken, sent for melting",
-    approvedBy: "Manager (Raj)", status: "APPROVED",
-  },
-  {
-    id: "adj-002", date: "22 Sep 2026", sku: "CH-AG-001",
-    productName: "92.5 Silver Anklet Chain (Pair)", reason: "Physical count mismatch",
-    qtyBefore: 4, qtyAfter: 5, change: +1, notes: "Found extra pair during audit — likely missed in previous inwarding",
-    approvedBy: "Manager (Raj)", status: "APPROVED",
-  },
-  {
-    id: "adj-003", date: "20 Sep 2026", sku: "ER-18K-001",
-    productName: "18K Gold Diamond Studs", reason: "Weight discrepancy",
-    qtyBefore: 4, qtyAfter: 4, change: 0, notes: "Weight corrected from 2.60g to 2.80g — re-weighed after cleaning",
-    approvedBy: "Pending", status: "PENDING",
-  },
-];
+export interface InventoryReconSummary {
+  openingGrams: number;
+  purchaseInGrams: number;
+  salesOutGrams: number;
+  returnsInGrams: number;
+  expectedClosingGrams: number;
+}
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -326,19 +174,52 @@ const TXN_CONFIG: Record<string, { label: string; icon: React.ReactNode; color: 
 type TabId = "stock" | "movements" | "adjustments";
 
 export default function InventoryClient({
-  initialItems = INVENTORY_DATA,
-  initialMovements = MOVEMENTS,
-  initialAdjustments = ADJUSTMENTS,
+  initialItems = [],
+  initialMovements = [],
+  initialAdjustments = [],
+  reconciliationSummary = {
+    openingGrams: 0,
+    purchaseInGrams: 0,
+    salesOutGrams: 0,
+    returnsInGrams: 0,
+    expectedClosingGrams: 0,
+  },
   branches = [],
 }: {
   initialItems?: InventoryItem[];
   initialMovements?: StockMovement[];
   initialAdjustments?: StockAdjustmentRecord[];
+  reconciliationSummary?: InventoryReconSummary;
   branches?: { id: string; name: string }[];
 }) {
+  const router = useRouter();
+  const [prevInitItems, setPrevInitItems] = useState(initialItems);
   const [inventoryData, setInventoryData] = useState<InventoryItem[]>(initialItems);
+  if (prevInitItems !== initialItems) {
+    setPrevInitItems(initialItems);
+    setInventoryData(initialItems);
+  }
+
+  const [prevInitMovements, setPrevInitMovements] = useState(initialMovements);
   const [movementsData, setMovementsData] = useState<StockMovement[]>(initialMovements);
+  if (prevInitMovements !== initialMovements) {
+    setPrevInitMovements(initialMovements);
+    setMovementsData(initialMovements);
+  }
+
+  const [prevInitAdjustments, setPrevInitAdjustments] = useState(initialAdjustments);
   const [adjustmentsData, setAdjustmentsData] = useState<StockAdjustmentRecord[]>(initialAdjustments);
+  if (prevInitAdjustments !== initialAdjustments) {
+    setPrevInitAdjustments(initialAdjustments);
+    setAdjustmentsData(initialAdjustments);
+  }
+
+  const [ledgerCheck, setLedgerCheck] = useState<{
+    productId: string;
+    loading: boolean;
+    message?: string;
+    ok?: boolean;
+  } | null>(null);
 
   const [activeTab, setActiveTab] = useState<TabId>("stock");
   const [searchQuery, setSearchQuery] = useState("");
@@ -372,17 +253,17 @@ export default function InventoryClient({
       setMovementsData((prev) => [
         {
           id: `txn-${Date.now()}`,
-          date: "Today",
+          date: now.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
           time: `${now.getHours().toString().padStart(2, "0")}:${now.getMinutes().toString().padStart(2, "0")}`,
           type: change > 0 ? "ADJUSTMENT_IN" : "ADJUSTMENT_OUT",
           sku: prod.sku,
           productName: prod.name,
           quantityChange: change,
-          weightChange: change * (prod.grossWeight / (prod.quantity || 1)),
+          weightChange: change * prod.grossWeight,
           reference: "ADJ-LIVE",
           referenceType: "ADJUSTMENT",
           notes,
-          user: "Manager",
+          user: "Current User",
           branch: prod.branch || branches[0]?.name || "Main Branch",
         },
         ...prev,
@@ -390,7 +271,7 @@ export default function InventoryClient({
       setAdjustmentsData((prev) => [
         {
           id: `adj-${Date.now()}`,
-          date: "Today",
+          date: now.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }),
           sku: prod.sku,
           productName: prod.name,
           reason,
@@ -398,11 +279,35 @@ export default function InventoryClient({
           qtyAfter: prod.quantity + change,
           change,
           notes,
-          approvedBy: "Manager",
+          approvedBy: "Manager / Owner",
           status: "APPROVED",
         },
         ...prev,
       ]);
+    }
+    notifyRealtimeUpdate("inventory");
+    router.refresh();
+  };
+
+  const handleVerifyLedger = async (productId: string) => {
+    setLedgerCheck({ productId, loading: true });
+    const res = await verifyStockLedgerIntegrityAction(productId);
+    if (res.success) {
+      setLedgerCheck({
+        productId,
+        loading: false,
+        ok: res.isReconciled,
+        message: res.isReconciled
+          ? `Ledger verified: Snapshot ${res.currentQty} pcs matches ${res.ledgerQty} pcs (${Number(res.ledgerNetWeight ?? 0).toFixed(2)}g net)`
+          : `Mismatch: Snapshot ${res.currentQty} vs Ledger ${res.ledgerQty}`,
+      });
+    } else {
+      setLedgerCheck({
+        productId,
+        loading: false,
+        ok: false,
+        message: res.error || "Verification failed",
+      });
     }
   };
 
@@ -766,16 +671,16 @@ export default function InventoryClient({
             <div className="flex items-center gap-2 mb-4">
               <Scale size={18} style={{ color: "#b45309" }} />
               <h3 className="font-bold text-sm" style={{ color: "#78350f", fontFamily: "var(--font-display)" }}>
-                Gold Weight Reconciliation — Today (22K)
+                Gold Weight Reconciliation — Live Ledger Summary
               </h3>
             </div>
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
               {[
-                { label: "Opening", value: "846.2g", icon: <Package size={14} /> },
-                { label: "Purchase In", value: "+43.0g", icon: <TrendingUp size={14} />, positive: true },
-                { label: "Sale Out", value: "−18.5g", icon: <TrendingDown size={14} />, positive: false },
-                { label: "Returns In", value: "+9.2g", icon: <RotateCcw size={14} />, positive: true },
-                { label: "Expected Closing", value: "879.9g", icon: <Check size={14} /> },
+                { label: "Opening", value: `${reconciliationSummary.openingGrams.toFixed(2)}g`, icon: <Package size={14} /> },
+                { label: "Purchase In", value: `+${reconciliationSummary.purchaseInGrams.toFixed(2)}g`, icon: <TrendingUp size={14} />, positive: true },
+                { label: "Sale Out", value: `−${reconciliationSummary.salesOutGrams.toFixed(2)}g`, icon: <TrendingDown size={14} />, positive: false },
+                { label: "Returns In", value: `+${reconciliationSummary.returnsInGrams.toFixed(2)}g`, icon: <RotateCcw size={14} />, positive: true },
+                { label: "Expected Closing", value: `${reconciliationSummary.expectedClosingGrams.toFixed(2)}g`, icon: <Check size={14} /> },
               ].map((item) => (
                 <div
                   key={item.label}
@@ -1042,6 +947,30 @@ export default function InventoryClient({
                 ))}
               </div>
 
+              {/* Ledger Integrity Check */}
+              <div className="rounded-xl p-3 border border-slate-200 bg-slate-50 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                    <ShieldCheck size={14} className="text-emerald-600" /> Ledger Reconciliation
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifyLedger(selectedProduct.id)}
+                    className="btn-outline text-[11px] py-1 px-2.5"
+                    disabled={ledgerCheck?.productId === selectedProduct.id && ledgerCheck.loading}
+                  >
+                    {ledgerCheck?.productId === selectedProduct.id && ledgerCheck.loading
+                      ? "Verifying..."
+                      : "Verify Ledger"}
+                  </button>
+                </div>
+                {ledgerCheck?.productId === selectedProduct.id && ledgerCheck.message && (
+                  <p className={`text-[11px] font-semibold ${ledgerCheck.ok ? "text-emerald-700" : "text-red-600"}`}>
+                    {ledgerCheck.message}
+                  </p>
+                )}
+              </div>
+
               {/* Movement Timeline for this product */}
               <div>
                 <h4 className="section-title mb-3 flex items-center gap-2">
@@ -1094,7 +1023,7 @@ export default function InventoryClient({
       {/* ─── Stock Adjustment Modal ──────────────────────────────── */}
       {showAdjustModal && (
         <StockAdjustmentModal
-          products={inventoryData.filter((i) => i.status === "IN_STOCK")}
+          products={inventoryData}
           onClose={() => setShowAdjustModal(false)}
           onSuccess={handleAdjustmentSuccess}
         />
@@ -1133,8 +1062,7 @@ function StockAdjustmentModal({
     try {
       const qtyNum = parseInt(quantity, 10);
       const qtyChange = adjustType === "increase" ? qtyNum : -qtyNum;
-      const weightPerUnit = selectedProduct.grossWeight / (selectedProduct.quantity || 1);
-      const grossChange = qtyChange * weightPerUnit;
+      const grossChange = qtyChange * selectedProduct.grossWeight;
 
       const res = await recordStockAdjustmentAction({
         productId: selectedProduct.id,

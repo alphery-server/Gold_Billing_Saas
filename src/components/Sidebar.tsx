@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -79,16 +79,26 @@ const NAV: NavSection[] = [
   },
 ];
 
-export default function Sidebar() {
+interface SidebarProps {
+  storeName: string;
+  userName: string;
+  userRole: string;
+}
+
+export default function Sidebar({ storeName, userName, userRole }: SidebarProps) {
   const pathname = usePathname();
+  const router = useRouter();
 
   const handleLogout = async () => {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
-      window.location.href = "/login";
+      router.push("/login");
+      router.refresh();
     }
   };
+
+  const avatarInitial = (userName.trim()[0] || "U").toUpperCase();
 
   return (
     <aside
@@ -121,21 +131,22 @@ export default function Sidebar() {
 
       {/* Shop badge */}
       <div className="px-4 py-3">
-        <div
-          className="flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer group transition-all"
+        <Link
+          href="/settings"
+          className="flex items-center justify-between px-3 py-2.5 rounded-xl group transition-all"
           style={{ background: "#fffbeb", border: "1px solid #fde68a" }}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <div
-              className="w-2.5 h-2.5 rounded-full animate-pulse-gold"
+              className="w-2.5 h-2.5 rounded-full animate-pulse-gold shrink-0"
               style={{ background: "var(--gold-500)" }}
             />
-            <span className="text-xs font-bold tracking-tight" style={{ color: "#92400e" }}>
-              Sri Lakshmi Jewellers
+            <span className="text-xs font-bold tracking-tight truncate" style={{ color: "#92400e" }}>
+              {storeName}
             </span>
           </div>
-          <ChevronRight size={14} style={{ color: "var(--gold-600)" }} />
-        </div>
+          <ChevronRight size={14} className="shrink-0" style={{ color: "var(--gold-600)" }} />
+        </Link>
       </div>
 
       {/* Navigation */}
@@ -186,14 +197,14 @@ export default function Sidebar() {
             className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 shadow-xs"
             style={{ background: "var(--gradient-gold)", color: "#fff" }}
           >
-            A
+            {avatarInitial}
           </div>
           <div className="flex-1 min-w-0">
             <p className="text-xs font-bold truncate text-slate-800">
-              Admin User
+              {userName}
             </p>
             <p className="text-[11px] truncate text-slate-500 font-medium">
-              Shop Owner
+              {userRole}
             </p>
           </div>
           <button

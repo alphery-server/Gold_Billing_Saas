@@ -1,4 +1,4 @@
-import { Prisma, PurchaseStatus, PaymentMethod, InvTxnType } from "@prisma/client";
+import { PurchaseStatus, PaymentMethod, InvTxnType } from "@prisma/client";
 import prisma from "../../lib/prisma.ts";
 import { recordInventoryMovement } from "../inventory/ledger.ts";
 import { postJournalEntry } from "../accounting/journal.ts";

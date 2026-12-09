@@ -33,6 +33,12 @@ export async function createEstimateAction(input: CreateEstimateInput) {
       throw new Error("Estimate must contain at least one item.");
     }
 
+    const storeSetting = await prisma.storeSetting.findUnique({
+      where: { tenantId },
+    });
+    const estimatePrefix = storeSetting?.estimatePrefix || "EST-2026-";
+    const gstPct = Number(storeSetting?.goldGstPercent ?? 3.0);
+
     // Customer resolution
     let customerId = input.customerId;
     if (!customerId && input.customerPhone) {
@@ -51,15 +57,14 @@ export async function createEstimateAction(input: CreateEstimateInput) {
       customerId = customer?.id;
     }
 
-    // Sequence
     const count = await prisma.estimate.count({ where: { tenantId } });
-    const estimateNumber = `EST-2026-${(count + 1).toString().padStart(4, "0")}`;
+    const estimateNumber = `${estimatePrefix}${(count + 1).toString().padStart(4, "0")}`;
 
-    // Calculations
     let grossAmount = 0;
     const itemsData = input.items.map((item) => {
       const goldValue = Math.round(item.netWeight * item.goldRatePerGram * 100) / 100;
-      const totalAmount = Math.round((goldValue + item.makingCharge + item.stoneCharge) * item.quantity * 100) / 100;
+      const totalAmount =
+        Math.round((goldValue + item.makingCharge + item.stoneCharge) * item.quantity * 100) / 100;
       grossAmount += totalAmount;
 
       return {
@@ -78,11 +83,11 @@ export async function createEstimateAction(input: CreateEstimateInput) {
 
     const discountAmount = input.discountAmount || 0;
     const taxableAmount = Math.max(0, grossAmount - discountAmount);
-    const taxAmount = Math.round(taxableAmount * 0.03 * 100) / 100;
+    const taxAmount = Math.round(taxableAmount * (gstPct / 100) * 100) / 100;
     const netAmount = Math.round((taxableAmount + taxAmount) * 100) / 100;
 
     const expiryDate = new Date();
-    expiryDate.setDate(expiryDate.getDate() + 7); // 7-day rate lock
+    expiryDate.setDate(expiryDate.getDate() + 7);
 
     const estimate = await prisma.estimate.create({
       data: {
@@ -92,7 +97,7 @@ export async function createEstimateAction(input: CreateEstimateInput) {
         estimateDate: new Date(),
         expiryDate,
         goldRateSnapshot: {
-          ratePerGram: input.items[0]?.goldRatePerGram || 6120,
+          ratePerGram: input.items[0]?.goldRatePerGram ?? 0,
           lockedAt: new Date().toISOString(),
         },
         grossAmount,
@@ -106,7 +111,13 @@ export async function createEstimateAction(input: CreateEstimateInput) {
         },
       },
       include: {
-        items: true,
+        items: {
+          include: {
+            product: {
+              include: { purity: true },
+            },
+          },
+        },
         customer: true,
       },
     });
@@ -123,6 +134,7 @@ export async function createEstimateAction(input: CreateEstimateInput) {
     });
 
     revalidatePath("/estimates");
+    revalidatePath("/dashboard");
 
     return {
       success: true,
@@ -137,6 +149,7 @@ export async function createEstimateAction(input: CreateEstimateInput) {
         items: estimate.items.map((i) => ({
           id: i.id,
           productName: i.productName,
+          purity: i.product?.purity?.name ?? "22K",
           grossWeight: Number(i.grossWeight),
           netWeight: Number(i.netWeight),
           goldRatePerGram: Number(i.goldRatePerGram),
@@ -154,8 +167,9 @@ export async function createEstimateAction(input: CreateEstimateInput) {
         notes: estimate.notes || "",
       },
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Failed to create estimate." };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : "Failed to create estimate.";
+    return { success: false, error: message };
   }
 }
 
@@ -179,6 +193,7 @@ export async function updateEstimateStatusAction(estimateId: string, status: Est
     });
 
     revalidatePath("/estimates");
+    revalidatePath("/dashboard");
     return {
       success: true,
       estimate: {
@@ -187,7 +202,8 @@ export async function updateEstimateStatusAction(estimateId: string, status: Est
         netAmount: Number(updated.netAmount),
       },
     };
-  } catch (error: any) {
-    return { success: false, error: error.message || "Failed to update estimate status." };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : "Failed to update estimate status.";
+    return { success: false, error: message };
   }
 }

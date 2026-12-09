@@ -1,34 +1,33 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
+import Link from "next/link";
 import {
   Search,
-  Filter,
-  Download,
   Printer,
   FileText,
-  Clock,
   CheckCircle2,
   AlertCircle,
   Receipt,
   Eye,
   Plus,
   X,
-  CreditCard,
-  IndianRupee,
 } from "lucide-react";
 import Modal from "@/components/Modal";
-import PrintableInvoiceReceipt, { PrintableReceiptData } from "@/components/PrintableInvoiceReceipt";
+import PrintableInvoiceReceipt from "@/components/PrintableInvoiceReceipt";
+import type { ShopDetailsData } from "@/lib/shop-details";
 
 export interface InvoiceItemDetail {
   productName: string;
   sku: string;
   huid?: string;
+  purity: string;
   grossWeight: number;
   netWeight: number;
+  goldRate: number;
   makingCharge: number;
+  quantity: number;
+  itemGrossAmount: number;
   itemNetAmount: number;
 }
 
@@ -38,13 +37,21 @@ export interface InvoiceRecord {
   date: string;
   customer: string;
   phone: string;
+  customerAddress?: string;
+  customerPan?: string;
+  cashierName: string;
   itemsSummary: string;
   grossAmount: number;
+  discountAmount: number;
+  taxableAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
   tax: number;
   netAmount: number;
   amountPaid: number;
   amountDue: number;
   paymentMethod: string;
+  saleStatus: string;
   status: "PAID" | "PENDING" | "PARTIAL";
   items: InvoiceItemDetail[];
 }
@@ -59,14 +66,24 @@ function fmt(n: number) {
 
 export default function InvoicesClient({
   initialInvoices = [],
+  shopDetails,
+  gstRatePercent = 3,
+  footerTerms,
 }: {
   initialInvoices?: InvoiceRecord[];
+  shopDetails?: ShopDetailsData;
+  gstRatePercent?: number;
+  footerTerms?: string;
 }) {
+  const [prevInitial, setPrevInitial] = useState(initialInvoices);
   const [invoices, setInvoices] = useState<InvoiceRecord[]>(initialInvoices);
+  if (prevInitial !== initialInvoices) {
+    setPrevInitial(initialInvoices);
+    setInvoices(initialInvoices);
+  }
   const [search, setSearch] = useState("");
   const [filterStatus, setFilterStatus] = useState("ALL");
   const [selectedInvoice, setSelectedInvoice] = useState<InvoiceRecord | null>(null);
-  const mounted = useHasMounted();
 
   const filtered = useMemo(() => {
     return invoices.filter((inv) => {
@@ -74,7 +91,10 @@ export default function InvoicesClient({
         inv.invoiceNumber.toLowerCase().includes(search.toLowerCase()) ||
         inv.customer.toLowerCase().includes(search.toLowerCase()) ||
         inv.phone.includes(search);
-      const matchesStatus = filterStatus === "ALL" || inv.status === filterStatus;
+      const matchesStatus =
+        filterStatus === "ALL" ||
+        inv.status === filterStatus ||
+        inv.saleStatus === filterStatus;
       return matchesSearch && matchesStatus;
     });
   }, [invoices, search, filterStatus]);
@@ -92,16 +112,16 @@ export default function InvoicesClient({
             className="text-2xl font-bold tracking-tight text-slate-900"
             style={{ fontFamily: "var(--font-display)" }}
           >
-            Invoices & Billing History
+            Invoices &amp; Billing History
           </h1>
           <p className="text-xs font-medium text-slate-500 mt-1">
             {invoices.length} finalized GST tax invoices backed by PostgreSQL
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <a href="/billing" className="btn-gold gap-2 shadow-sm text-xs">
+          <Link href="/billing" className="btn-gold gap-2 shadow-sm text-xs">
             <Plus size={15} /> New POS Sale
-          </a>
+          </Link>
         </div>
       </div>
 
@@ -139,7 +159,7 @@ export default function InvoicesClient({
 
         <div className="card p-4">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-slate-500">GST Collected (3%)</p>
+            <p className="text-xs font-semibold text-slate-500">GST Collected ({gstRatePercent}%)</p>
             <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center">
               <CheckCircle2 size={15} />
             </div>
@@ -200,6 +220,8 @@ export default function InvoicesClient({
             <option value="PAID">Paid</option>
             <option value="PENDING">Pending Due</option>
             <option value="PARTIAL">Partial</option>
+            <option value="RETURNED">Returned</option>
+            <option value="PARTIALLY_RETURNED">Partially Returned</option>
           </select>
         </div>
       </div>
@@ -211,10 +233,10 @@ export default function InvoicesClient({
             <thead>
               <tr>
                 <th>Invoice #</th>
-                <th>Date & Time</th>
+                <th>Date &amp; Time</th>
                 <th>Customer</th>
                 <th>Items Sold</th>
-                <th>Tax (3%)</th>
+                <th>Tax ({gstRatePercent}%)</th>
                 <th>Net Amount</th>
                 <th>Settled</th>
                 <th>Payment Mode</th>
@@ -259,17 +281,24 @@ export default function InvoicesClient({
                     <span className="badge badge-info text-[10px]">{inv.paymentMethod}</span>
                   </td>
                   <td>
-                    <span
-                      className={`badge text-[10px] ${
-                        inv.status === "PAID"
-                          ? "badge-success"
-                          : inv.status === "PARTIAL"
-                          ? "badge-gold"
-                          : "badge-danger"
-                      }`}
-                    >
-                      {inv.status}
-                    </span>
+                    <div className="flex flex-col gap-1 items-start">
+                      <span
+                        className={`badge text-[10px] ${
+                          inv.status === "PAID"
+                            ? "badge-success"
+                            : inv.status === "PARTIAL"
+                            ? "badge-gold"
+                            : "badge-danger"
+                        }`}
+                      >
+                        {inv.status}
+                      </span>
+                      {inv.saleStatus !== "COMPLETED" && (
+                        <span className="badge badge-gold text-[9px]">
+                          {inv.saleStatus.replace(/_/g, " ")}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td>
                     <button
@@ -296,7 +325,7 @@ export default function InvoicesClient({
         </div>
       </div>
 
-      {/* Invoice Detail Modal / Print Preview */}
+      {/* Invoice Detail Modal */}
       <Modal
         isOpen={!!selectedInvoice}
         onClose={() => setSelectedInvoice(null)}
@@ -335,12 +364,14 @@ export default function InvoicesClient({
                 {selectedInvoice.items.map((item, idx) => (
                   <div key={idx} className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 flex justify-between items-center">
                     <div>
-                      <p className="font-bold text-slate-900 text-xs">{item.productName}</p>
+                      <p className="font-bold text-slate-900 text-xs">
+                        {item.productName}{item.quantity > 1 ? ` × ${item.quantity}` : ""}
+                      </p>
                       <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                        SKU: {item.sku} {item.huid ? `· HUID: ${item.huid}` : ""} · Net Weight: {item.netWeight}g
+                        SKU: {item.sku} · {item.purity} {item.huid ? `· HUID: ${item.huid}` : ""} · Net: {item.netWeight}g @ ₹{item.goldRate.toLocaleString("en-IN")}/g
                       </p>
                     </div>
-                    <p className="font-bold text-gold text-sm font-mono">{fmt(item.itemNetAmount)}</p>
+                    <p className="font-bold text-gold text-sm font-mono">{fmt(item.itemNetAmount * item.quantity)}</p>
                   </div>
                 ))}
               </div>
@@ -348,11 +379,17 @@ export default function InvoicesClient({
 
             <div className="rounded-xl border border-slate-200 p-4 bg-slate-50 space-y-2 text-xs">
               <div className="flex justify-between text-slate-600">
-                <span>Gross Taxable Amount:</span>
+                <span>Gross Amount:</span>
                 <strong className="text-slate-800 font-mono">{fmt(selectedInvoice.grossAmount)}</strong>
               </div>
+              {selectedInvoice.discountAmount > 0 && (
+                <div className="flex justify-between text-emerald-700">
+                  <span>Discount:</span>
+                  <strong className="font-mono">- {fmt(selectedInvoice.discountAmount)}</strong>
+                </div>
+              )}
               <div className="flex justify-between text-slate-600">
-                <span>GST Total (3%):</span>
+                <span>GST Total ({gstRatePercent}%):</span>
                 <strong className="text-slate-800 font-mono">{fmt(selectedInvoice.tax)}</strong>
               </div>
               <div className="flex justify-between text-sm pt-2 border-t border-slate-200 font-bold text-slate-900">
@@ -391,34 +428,39 @@ export default function InvoicesClient({
         )}
       </Modal>
 
-      {/* Professional GST-compliant printable receipt template */}
+      {/* Printable receipt template */}
       {selectedInvoice && (
         <PrintableInvoiceReceipt
           data={{
             invoiceNumber: selectedInvoice.invoiceNumber,
             date: selectedInvoice.date,
+            gstRatePercent,
+            footerTerms,
+            shopDetails,
             customer: {
               name: selectedInvoice.customer,
               phone: selectedInvoice.phone,
-              address: "Tirupati, Andhra Pradesh",
+              address: selectedInvoice.customerAddress,
+              panNumber: selectedInvoice.customerPan,
             },
-            cashierName: "Admin User",
+            cashierName: selectedInvoice.cashierName,
             items: selectedInvoice.items.map((i) => ({
               name: i.productName,
               sku: i.sku,
               huid: i.huid,
-              purity: "22K",
+              purity: i.purity,
               grossWeight: i.grossWeight,
               netWeight: i.netWeight,
-              goldRate: 6120,
-              makingCharges: 0,
-              total: i.itemNetAmount,
+              goldRate: i.goldRate,
+              makingCharges: i.makingCharge,
+              quantity: i.quantity,
+              total: i.itemGrossAmount * i.quantity,
             })),
             subtotal: selectedInvoice.grossAmount,
-            totalDiscount: 0,
-            taxableAmount: selectedInvoice.grossAmount,
-            cgst: selectedInvoice.tax / 2,
-            sgst: selectedInvoice.tax / 2,
+            totalDiscount: selectedInvoice.discountAmount,
+            taxableAmount: selectedInvoice.taxableAmount,
+            cgst: selectedInvoice.cgstAmount,
+            sgst: selectedInvoice.sgstAmount,
             totalTax: selectedInvoice.tax,
             grandTotal: selectedInvoice.netAmount,
             paymentMode: selectedInvoice.paymentMethod,

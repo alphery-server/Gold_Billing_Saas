@@ -5,7 +5,6 @@ import { getActiveTenantContext } from "@/lib/auth";
 import {
   recordPurchaseInward,
   recordSupplierPayment,
-  RecordPurchaseInwardInput,
 } from "@/server/purchases/service";
 import { PaymentMethod } from "@prisma/client";
 import { revalidatePath } from "next/cache";

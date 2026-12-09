@@ -4,6 +4,16 @@ import { getActiveTenantContext } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 
+export interface HardwareSettingsInput {
+  invoiceType: string;
+  printShopLogo: boolean;
+  printHuidQrCode: boolean;
+  scaleConnected: boolean;
+  scaleComPort: string;
+  scaleBaudRate: number;
+  termsFooter: string;
+}
+
 export interface UpdateStoreSettingsInput {
   name?: string;
   phone?: string;
@@ -20,6 +30,7 @@ export interface UpdateStoreSettingsInput {
   cashPanLimit?: number;
   enforceHuid?: boolean;
   allowNegativeStock?: boolean;
+  hardware?: HardwareSettingsInput;
 }
 
 export async function updateStoreSettingsAction(input: UpdateStoreSettingsInput) {
@@ -31,11 +42,11 @@ export async function updateStoreSettingsAction(input: UpdateStoreSettingsInput)
       await tx.tenant.update({
         where: { id: tenantId },
         data: {
-          ...(input.name && { name: input.name }),
-          ...(input.phone && { phone: input.phone }),
-          ...(input.address && { address: input.address }),
-          ...(input.gstin && { gstin: input.gstin }),
-          ...(input.panNumber && { panNumber: input.panNumber }),
+          ...(input.name !== undefined && { name: input.name }),
+          ...(input.phone !== undefined && { phone: input.phone || null }),
+          ...(input.address !== undefined && { address: input.address || null }),
+          ...(input.gstin !== undefined && { gstin: input.gstin || null }),
+          ...(input.panNumber !== undefined && { panNumber: input.panNumber || null }),
         },
       });
 
@@ -69,7 +80,20 @@ export async function updateStoreSettingsAction(input: UpdateStoreSettingsInput)
         },
       });
 
-      // 3. Audit log
+      // 3. Persist Hardware & Printer configuration if supplied
+      if (input.hardware) {
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId: session.userId,
+            action: "UPDATE_HARDWARE_SETTINGS",
+            entity: "HardwareSetting",
+            newValues: JSON.parse(JSON.stringify(input.hardware)),
+          },
+        });
+      }
+
+      // 4. Audit log
       await tx.auditLog.create({
         data: {
           tenantId,
@@ -83,6 +107,9 @@ export async function updateStoreSettingsAction(input: UpdateStoreSettingsInput)
 
     revalidatePath("/settings");
     revalidatePath("/billing");
+    revalidatePath("/invoices");
+    revalidatePath("/estimates");
+    revalidatePath("/products");
     revalidatePath("/dashboard");
     revalidatePath("/reports");
 

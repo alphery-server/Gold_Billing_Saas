@@ -22,7 +22,8 @@ export interface GoldReconciliationResult {
 export async function getGoldReconciliationReport(
   tenantId: string,
   startDate?: Date,
-  endDate?: Date
+  endDate?: Date,
+  branchId?: string
 ) {
   const dateFilter = {
     ...(startDate && { gte: startDate }),
@@ -32,6 +33,7 @@ export async function getGoldReconciliationReport(
   const movements = await prisma.inventoryTransaction.findMany({
     where: {
       tenantId,
+      ...(branchId && branchId !== "ALL" && { branchId }),
       ...(Object.keys(dateFilter).length > 0 && { createdAt: dateFilter }),
     },
     include: {
@@ -114,11 +116,13 @@ export async function getGoldReconciliationReport(
 export async function getSalesReport(
   tenantId: string,
   startDate?: Date,
-  endDate?: Date
+  endDate?: Date,
+  branchId?: string
 ) {
   const sales = await prisma.sale.findMany({
     where: {
       tenantId,
+      ...(branchId && branchId !== "ALL" && { branchId }),
       ...(startDate && { invoiceDate: { gte: startDate, lte: endDate ?? new Date() } }),
     },
     include: {
@@ -172,7 +176,8 @@ export async function getSalesReport(
 export async function getProfitAndLossReport(
   tenantId: string,
   startDate?: Date,
-  endDate?: Date
+  endDate?: Date,
+  branchId?: string
 ) {
   const dateFilter = {
     ...(startDate && { gte: startDate }),
@@ -183,6 +188,7 @@ export async function getProfitAndLossReport(
     prisma.sale.aggregate({
       where: {
         tenantId,
+        ...(branchId && branchId !== "ALL" && { branchId }),
         ...(Object.keys(dateFilter).length > 0 && { invoiceDate: dateFilter }),
       },
       _sum: { netAmount: true, totalTaxAmount: true, grossAmount: true },
@@ -190,6 +196,7 @@ export async function getProfitAndLossReport(
     prisma.purchase.aggregate({
       where: {
         tenantId,
+        ...(branchId && branchId !== "ALL" && { branchId }),
         ...(Object.keys(dateFilter).length > 0 && { purchaseDate: dateFilter }),
       },
       _sum: { netAmount: true },

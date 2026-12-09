@@ -1,17 +1,19 @@
 "use client";
 
 import { useState, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import {
-  Plus, Search, ChevronDown, X, Check, Eye,
-  Wallet, IndianRupee, Clock, CheckCircle2, Package,
-  AlertCircle, ArrowUpRight, ArrowDownRight, FileText,
-  XCircle, Hammer, RefreshCw, Truck as TruckIcon,
+  Plus, Search, ChevronDown, X,
+  Wallet, Clock, CheckCircle2, Package,
+  AlertCircle,
+  XCircle, Hammer, Truck as TruckIcon,
 } from "lucide-react";
 import {
   createOrderAction,
   recordAdvanceReceiptAction,
   updateOrderStatusAction,
 } from "@/app/actions/orders";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 import { OrderStatus, PaymentMethod } from "@prisma/client";
 import Modal from "@/components/Modal";
 import SlideOver from "@/components/SlideOver";
@@ -86,14 +88,28 @@ export default function OrdersClient({
   initialAdvances?: AdvanceRecord[];
   customers?: CustomerOption[];
 }) {
+  const router = useRouter();
+  const [prevInitOrders, setPrevInitOrders] = useState(initialOrders);
   const [orders, setOrders] = useState<OrderRecord[]>(initialOrders);
+  if (prevInitOrders !== initialOrders) {
+    setPrevInitOrders(initialOrders);
+    setOrders(initialOrders);
+  }
+
+  const [prevInitAdvances, setPrevInitAdvances] = useState(initialAdvances);
   const [advances, setAdvances] = useState<AdvanceRecord[]>(initialAdvances);
+  if (prevInitAdvances !== initialAdvances) {
+    setPrevInitAdvances(initialAdvances);
+    setAdvances(initialAdvances);
+  }
+
   const [activeTab, setActiveTab] = useState<TabId>("orders");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<OrderStatusType | "ALL">("ALL");
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [showNewOrderModal, setShowNewOrderModal] = useState(false);
   const [showAdvanceModal, setShowAdvanceModal] = useState(false);
+  const [statusError, setStatusError] = useState("");
 
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
@@ -117,6 +133,8 @@ export default function OrdersClient({
     if (newAdv) {
       setAdvances((prev) => [newAdv, ...prev]);
     }
+    notifyRealtimeUpdate("order");
+    router.refresh();
   };
 
   const handleAdvanceRecorded = (newAdv: AdvanceRecord) => {
@@ -140,9 +158,12 @@ export default function OrdersClient({
           : null
       );
     }
+    notifyRealtimeUpdate("order");
+    router.refresh();
   };
 
   const handleStatusChange = async (orderId: string, newStatus: OrderStatus) => {
+    setStatusError("");
     const res = await updateOrderStatusAction(orderId, newStatus);
     if (res.success) {
       setOrders((prev) =>
@@ -151,13 +172,21 @@ export default function OrdersClient({
       if (selectedOrder && selectedOrder.id === orderId) {
         setSelectedOrder((prev) => (prev ? { ...prev, status: newStatus as OrderStatusType } : null));
       }
+      notifyRealtimeUpdate("order");
+      router.refresh();
     } else {
-      alert(res.error || "Failed to update order status.");
+      setStatusError(res.error || "Failed to update order status.");
     }
   };
 
   return (
     <div className="space-y-5 animate-fade-up">
+      {statusError && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-semibold flex items-center justify-between">
+          <span>{statusError}</span>
+          <button type="button" onClick={() => setStatusError("")} className="underline ml-3">Dismiss</button>
+        </div>
+      )}
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -581,10 +610,15 @@ function NewCustomOrderModal({
         setErrorMsg(res.error || "Failed to create order.");
       } else {
         const cust = customers.find((c) => c.id === customerId);
+        const todayStr = new Intl.DateTimeFormat("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        }).format(new Date());
         const newOrd: OrderRecord = {
           id: res.orderId!,
           orderNumber: res.orderNumber!,
-          orderDate: "Today",
+          orderDate: todayStr,
           expectedDate: expectedDate || "—",
           customerId,
           customer: cust?.name || "Customer",
@@ -601,7 +635,7 @@ function NewCustomOrderModal({
         if (advNum > 0) {
           newAdv = {
             id: `adv-${Date.now()}`,
-            date: "Today",
+            date: todayStr,
             customerId,
             customer: cust?.name || "Customer",
             phone: cust?.phone || "",
@@ -782,9 +816,14 @@ function RecordAdvanceModal({
       if (!res.success) {
         setErrorMsg(res.error || "Failed to record advance.");
       } else {
+        const todayStr = new Intl.DateTimeFormat("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        }).format(new Date());
         const newAdv: AdvanceRecord = {
           id: res.advanceId!,
-          date: "Today",
+          date: todayStr,
           customerId: order.customerId,
           customer: order.customer,
           phone: order.phone,

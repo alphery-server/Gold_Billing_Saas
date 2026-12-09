@@ -1,4 +1,4 @@
-import { Prisma, PaymentMethod } from "@prisma/client";
+import { PaymentMethod } from "@prisma/client";
 import prisma from "../../lib/prisma.ts";
 import { postJournalEntry } from "../accounting/journal.ts";
 

@@ -1,7 +1,6 @@
-import { Prisma, OldGoldType, OldGoldStatus, InvTxnType } from "@prisma/client";
+import { Prisma, OldGoldType, OldGoldStatus } from "@prisma/client";
 import prisma from "../../lib/prisma.ts";
 import { calculateOldGold } from "../../lib/pricing.ts";
-import { recordInventoryMovement } from "../inventory/ledger.ts";
 import { postJournalEntry } from "../accounting/journal.ts";
 
 export interface RecordOldGoldInput {

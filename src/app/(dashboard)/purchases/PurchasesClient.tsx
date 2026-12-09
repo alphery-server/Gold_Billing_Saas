@@ -1,12 +1,10 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
+import { useRouter } from "next/navigation";
 import {
-  Plus, Search, ChevronDown, X, Check, Eye,
-  Truck, Package, Scale, IndianRupee, Calendar,
-  ArrowUpRight, ArrowDownRight, FileText,
+  Plus, Search, ChevronDown, X,
+  Truck, Package, IndianRupee,
   CheckCircle2, Clock, AlertCircle, XCircle,
   TrendingUp, CreditCard,
 } from "lucide-react";
@@ -14,6 +12,7 @@ import {
   recordPurchaseInwardAction,
   recordSupplierPaymentAction,
 } from "@/app/actions/purchases";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 import { PaymentMethod } from "@prisma/client";
 import Modal from "@/components/Modal";
 import SlideOver from "@/components/SlideOver";
@@ -87,18 +86,29 @@ export default function PurchasesClient({
   initialPurchases = [],
   suppliers = [],
   products = [],
+  defaultGoldRate = 0,
+  branchName = "Main Showroom",
+  gstPercent = 3,
 }: {
   initialPurchases?: PurchaseData[];
   suppliers?: SupplierOption[];
   products?: ProductOption[];
+  defaultGoldRate?: number;
+  branchName?: string;
+  gstPercent?: number;
 }) {
+  const router = useRouter();
+  const [prevInitial, setPrevInitial] = useState(initialPurchases);
   const [purchases, setPurchases] = useState<PurchaseData[]>(initialPurchases);
+  if (prevInitial !== initialPurchases) {
+    setPrevInitial(initialPurchases);
+    setPurchases(initialPurchases);
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<PurchaseStatusType | "ALL">("ALL");
   const [selectedPurchase, setSelectedPurchase] = useState<PurchaseData | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
-  const mounted = useHasMounted();
 
   const filtered = useMemo(() => {
     return purchases.filter((p) => {
@@ -118,6 +128,8 @@ export default function PurchasesClient({
 
   const handlePurchaseCreated = (newP: PurchaseData) => {
     setPurchases((prev) => [newP, ...prev]);
+    notifyRealtimeUpdate("purchase");
+    router.refresh();
   };
 
   const handlePaymentRecorded = (purchaseId: string, amount: number) => {
@@ -140,6 +152,8 @@ export default function PurchasesClient({
           : null
       );
     }
+    notifyRealtimeUpdate("purchase");
+    router.refresh();
   };
 
   return (
@@ -440,17 +454,20 @@ export default function PurchasesClient({
       </SlideOver>
 
       {/* New Purchase Modal */}
-      {mounted && showNewModal && (
+      {showNewModal && (
         <NewPurchaseModal
           suppliers={suppliers}
           products={products}
+          defaultGoldRate={defaultGoldRate}
+          branchName={branchName}
+          gstPercent={gstPercent}
           onClose={() => setShowNewModal(false)}
           onSuccess={handlePurchaseCreated}
         />
       )}
 
       {/* Supplier Payment Modal */}
-      {mounted && showPaymentModal && selectedPurchase && (
+      {showPaymentModal && selectedPurchase && (
         <SupplierPaymentModal
           purchase={selectedPurchase}
           onClose={() => setShowPaymentModal(false)}
@@ -466,18 +483,24 @@ export default function PurchasesClient({
 function NewPurchaseModal({
   suppliers,
   products,
+  defaultGoldRate,
+  branchName,
+  gstPercent,
   onClose,
   onSuccess,
 }: {
   suppliers: SupplierOption[];
   products: ProductOption[];
+  defaultGoldRate: number;
+  branchName: string;
+  gstPercent: number;
   onClose: () => void;
   onSuccess: (purchase: PurchaseData) => void;
 }) {
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id || "");
   const [selectedProductId, setSelectedProductId] = useState(products[0]?.id || "");
   const [quantity, setQuantity] = useState("1");
-  const [ratePerGram, setRatePerGram] = useState("6120");
+  const [ratePerGram, setRatePerGram] = useState(() => (defaultGoldRate > 0 ? String(defaultGoldRate) : ""));
   const [grossWeight, setGrossWeight] = useState("10.0");
   const [netWeight, setNetWeight] = useState("10.0");
   const [amountPaid, setAmountPaid] = useState("0");
@@ -494,7 +517,7 @@ function NewPurchaseModal({
     return Math.round(nw * rate);
   }, [netWeight, ratePerGram]);
 
-  const taxAmount = Math.round(calculatedCost * 0.03);
+  const taxAmount = Math.round(calculatedCost * (gstPercent / 100));
   const netAmount = calculatedCost + taxAmount;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -510,7 +533,7 @@ function NewPurchaseModal({
       const qtyNum = parseInt(quantity, 10) || 1;
       const gwNum = parseFloat(grossWeight) || 10;
       const nwNum = parseFloat(netWeight) || 10;
-      const rateNum = parseFloat(ratePerGram) || 6120;
+      const rateNum = parseFloat(ratePerGram) || defaultGoldRate || 0;
       const paidNum = parseFloat(amountPaid) || 0;
 
       const res = await recordPurchaseInwardAction({
@@ -536,14 +559,19 @@ function NewPurchaseModal({
         setErrorMessage(res.error || "Failed to record purchase.");
       } else {
         const sup = suppliers.find((s) => s.id === supplierId);
+        const todayStr = new Intl.DateTimeFormat("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        }).format(new Date());
         const newRecord: PurchaseData = {
           id: res.purchaseId!,
           purchaseNumber: res.purchaseNumber!,
-          purchaseDate: "Today",
+          purchaseDate: todayStr,
           supplierId,
           supplier: sup?.name || "Supplier",
           supplierPhone: sup?.phone || "",
-          branch: "Main Branch",
+          branch: branchName,
           items: [
             {
               name: chosenProduct?.name || "Jewellery Item",

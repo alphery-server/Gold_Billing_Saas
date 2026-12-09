@@ -1,15 +1,15 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { createPortal } from "react-dom";
-import { useHasMounted } from "@/lib/use-has-mounted";
+import { useRouter } from "next/navigation";
 import {
-  Plus, Search, ChevronDown, X, Check, Phone, Mail, MapPin,
-  Users, IndianRupee, ShoppingCart, Wallet, ArrowUpRight,
-  ArrowDownRight, Clock, CheckCircle2, Package, FileText,
-  RefreshCw, Scale, Eye, Calendar, AlertCircle,
+  Plus, Search, X,
+  Users, IndianRupee, ShoppingCart, Wallet,
+  Clock, FileText,
+  AlertCircle,
 } from "lucide-react";
 import { createCustomerAction } from "@/app/actions/customers";
+import { notifyRealtimeUpdate } from "@/lib/realtime";
 import Modal from "@/components/Modal";
 import SlideOver from "@/components/SlideOver";
 
@@ -59,11 +59,16 @@ export default function CustomersClient({
 }: {
   initialCustomers?: CustomerData[];
 }) {
+  const router = useRouter();
+  const [prevInitial, setPrevInitial] = useState(initialCustomers);
   const [customers, setCustomers] = useState<CustomerData[]>(initialCustomers);
+  if (prevInitial !== initialCustomers) {
+    setPrevInitial(initialCustomers);
+    setCustomers(initialCustomers);
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerData | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
-  const mounted = useHasMounted();
 
   const filtered = useMemo(() => {
     return customers.filter((c) => {
@@ -83,6 +88,8 @@ export default function CustomersClient({
 
   const handleCustomerAdded = (newC: CustomerData) => {
     setCustomers((prev) => [newC, ...prev]);
+    notifyRealtimeUpdate("customer");
+    router.refresh();
   };
 
   return (
@@ -325,7 +332,7 @@ export default function CustomersClient({
       </SlideOver>
 
       {/* Add Customer Modal */}
-      {mounted && showAddModal && (
+      {showAddModal && (
         <AddCustomerModal
           onClose={() => setShowAddModal(false)}
           onSuccess={handleCustomerAdded}
@@ -347,7 +354,7 @@ function AddCustomerModal({
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [city, setCity] = useState("Chennai");
+  const [city, setCity] = useState("");
   const [panNumber, setPanNumber] = useState("");
   const [gstin, setGstin] = useState("");
   const [address, setAddress] = useState("");
@@ -368,7 +375,7 @@ function AddCustomerModal({
         name,
         phone,
         email: email || undefined,
-        city,
+        city: city || undefined,
         panNumber: panNumber || undefined,
         gstin: gstin || undefined,
         address: address || undefined,
@@ -377,6 +384,11 @@ function AddCustomerModal({
       if (!res.success) {
         setErrorMsg(res.error || "Failed to create customer.");
       } else {
+        const todayStr = new Intl.DateTimeFormat("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        }).format(new Date());
         const newRecord: CustomerData = {
           id: res.customer!.id,
           name: res.customer!.name,
@@ -392,7 +404,7 @@ function AddCustomerModal({
           outstanding: 0,
           advanceBalance: 0,
           lifetimeValue: 0,
-          lastVisit: "Today",
+          lastVisit: todayStr,
           oldGoldValue: 0,
           ordersActive: 0,
           repairsActive: 0,

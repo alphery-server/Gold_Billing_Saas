@@ -20,9 +20,12 @@ export default async function PurchasesPage() {
   let initialPurchases: PurchaseData[] = [];
   let suppliers: SupplierOption[] = [];
   let products: ProductOption[] = [];
+  let defaultGoldRate = 0;
+  let branchName = "Main Showroom";
+  let gstPercent = 3;
 
   if (tenantId) {
-    const [dbPurchases, dbSuppliers, dbProducts] = await Promise.all([
+    const [dbPurchases, dbSuppliers, dbProducts, latest22KRate, defaultBranch, storeSetting] = await Promise.all([
       prisma.purchase.findMany({
         where: { tenantId },
         include: {
@@ -48,9 +51,24 @@ export default async function PurchasesPage() {
         include: { purity: true },
         orderBy: { name: "asc" },
       }),
+      prisma.goldRate.findFirst({
+        where: { tenantId, purity: { name: { contains: "22" } } },
+        orderBy: { effectiveAt: "desc" },
+      }),
+      prisma.branch.findFirst({
+        where: { tenantId, isActive: true },
+        orderBy: { isDefault: "desc" },
+      }),
+      prisma.storeSetting.findUnique({
+        where: { tenantId },
+        select: { goldGstPercent: true },
+      }),
     ]);
 
     suppliers = dbSuppliers;
+    defaultGoldRate = latest22KRate ? Number(latest22KRate.ratePerGram) : 0;
+    branchName = defaultBranch?.name || "Main Showroom";
+    gstPercent = storeSetting ? Number(storeSetting.goldGstPercent) : 3;
 
     products = dbProducts.map((p) => ({
       id: p.id,
@@ -94,6 +112,9 @@ export default async function PurchasesPage() {
       initialPurchases={initialPurchases}
       suppliers={suppliers}
       products={products}
+      defaultGoldRate={defaultGoldRate}
+      branchName={branchName}
+      gstPercent={gstPercent}
     />
   );
 }
